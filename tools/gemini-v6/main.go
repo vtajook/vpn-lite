@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+// srcV6: the IPv6 address Google-bound connections leave from (empty = the server's default)
+var srcV6 = net.ParseIP(os.Getenv("GV6_SRC"))
+
 var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "music.youtube.com", "youtubei.googleapis.com", "spotify.com"}
 
 func matches(host string) bool {
@@ -110,6 +113,9 @@ func dial6(host string) (net.Conn, error) {
 			continue
 		}
 		d := net.Dialer{Timeout: 5 * time.Second}
+		if srcV6 != nil {
+			d.LocalAddr = &net.TCPAddr{IP: srcV6}
+		}
 		c, e := d.Dial("tcp6", net.JoinHostPort(ip.IP.String(), "443"))
 		if e == nil {
 			return c, nil

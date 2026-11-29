@@ -23,6 +23,8 @@ remove_all() {
     systemctl disable --now gemini-v6.service >/dev/null 2>&1
     nft delete table ip gv6 >/dev/null 2>&1
     rm -f "$UNITDIR/gemini-v6.service" "$UNITDIR/gemini-v6-refresh.service" "$UNITDIR/gemini-v6-refresh.timer"
+    # the extra address (if we added one) goes away with the rest
+    if [ -f "$DIR/src" ] && [ -f "$DIR/added" ]; then ip -6 addr del "$(cat "$DIR/src")/128" dev "$(cat "$DIR/added")" >/dev/null 2>&1; fi
     rm -rf "$DIR"
     systemctl daemon-reload >/dev/null 2>&1
 }
@@ -46,9 +48,33 @@ fi
 command -v nft >/dev/null || { say "nft is missing"; exit 1; }
 command -v python3 >/dev/null || { say "python3 is missing"; exit 1; }
 
-# the whole idea only works if IPv6 really reaches Gemini from this server
-V6=$(curl -6 -s -m 10 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
-case "$V6" in 200|302|301) ;; *) say "IPv6 does not reach Gemini from this server (code: $V6). Nothing was changed."; exit 1;; esac
+# which IPv6 do Google-bound connections leave from? argument, GV6_SRC, or ask. Empty = the server's own IPv6.
+SRC="${GV6_SRC:-${1:-}}"
+if [ -z "$SRC" ] && [ -t 0 -o -r /dev/tty ]; then
+    printf "IPv6 address to send Google traffic through (Enter = this server's own IPv6): "
+    read -r SRC </dev/tty 2>/dev/null || read -r SRC
+fi
+SRC=$(printf %s "$SRC" | tr -d ' \r\n' | sed 's#/[0-9]*$##')
+ADDED=""; IFACE=""
+if [ -n "$SRC" ]; then
+    [[ "$SRC" =~ ^[0-9a-fA-F:]+$ && "$SRC" == *:* ]] || { say "that is not an IPv6 address. Nothing was changed."; exit 1; }
+    IFACE=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | grep -o 'dev [^ ]*' | head -1 | cut -d" " -f2)
+    [ -n "$IFACE" ] || { say "no IPv6 route on this server. Nothing was changed."; exit 1; }
+    PREV=""; [ -f "$DIR/added" ] && [ "$(cat "$DIR/src" 2>/dev/null)" = "$SRC" ] && PREV="$(cat "$DIR/added")"
+    if ! ip -6 -o addr show | grep -qi "inet6 $SRC/"; then
+        ip -6 addr add "$SRC/128" dev "$IFACE" 2>/dev/null || { say "could not add $SRC to $IFACE. Nothing was changed."; exit 1; }
+        ADDED="$IFACE"; sleep 2
+    fi
+    [ -z "$ADDED" ] && ADDED="$PREV"   # we added it on an earlier run: keep it re-added at boot
+    SRCOPT="--interface $SRC"
+else
+    SRCOPT=""
+fi
+# the whole idea only works if IPv6 really reaches Gemini (from that address)
+V6=$(curl -6 $SRCOPT -s -m 10 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
+case "$V6" in 200|302|301) ;; *)
+    [ -n "$ADDED" ] && ip -6 addr del "$SRC/128" dev "$ADDED" >/dev/null 2>&1
+    say "IPv6 ${SRC:-of this server} does not reach Gemini (code: $V6). Nothing was changed."; exit 1;; esac
 
 if ! command -v go >/dev/null; then
     say "installing the Go compiler (one time)..."
@@ -57,6 +83,8 @@ fi
 
 remove_all
 mkdir -p "$DIR"
+[ -n "$SRC" ] && echo "$SRC" > "$DIR/src"
+[ -n "$ADDED" ] && echo "$ADDED" > "$DIR/added"
 
 cat > "$DIR/go.mod" <<'GOMODEOF'
 module gv6
@@ -82,6 +110,9 @@ import (
 	"syscall"
 	"time"
 )
+
+// srcV6: the IPv6 address Google-bound connections leave from (empty = the server's default)
+var srcV6 = net.ParseIP(os.Getenv("GV6_SRC"))
 
 var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "music.youtube.com", "youtubei.googleapis.com", "spotify.com"}
 
@@ -177,6 +208,9 @@ func dial6(host string) (net.Conn, error) {
 			continue
 		}
 		d := net.Dialer{Timeout: 5 * time.Second}
+		if srcV6 != nil {
+			d.LocalAddr = &net.TCPAddr{IP: srcV6}
+		}
 		c, e := d.Dial("tcp6", net.JoinHostPort(ip.IP.String(), "443"))
 		if e == nil {
 			return c, nil
@@ -333,13 +367,15 @@ Description=Gemini over IPv6 (transparent TLS proxy)
 After=network-online.target
 
 [Service]
-ExecStart=$DIR/gemini-v6
+${ADDED:+ExecStartPre=-/sbin/ip -6 addr add $SRC/128 dev $ADDED
+}ExecStart=$DIR/gemini-v6
 # rules exist only while the proxy runs: a dead proxy never swallows Google traffic
 ExecStartPost=/bin/sh -c 'sleep 1; nft -f $DIR/rules.nft; $DIR/refresh.sh'
 ExecStopPost=/bin/sh -c 'nft delete table ip gv6 2>/dev/null; true'
 Restart=always
 RestartSec=1
 Environment=GV6_LISTEN=0.0.0.0:$PORT
+Environment=GV6_SRC=$SRC
 
 [Install]
 WantedBy=multi-user.target
@@ -371,7 +407,7 @@ systemctl enable --now gemini-v6-refresh.timer >/dev/null 2>&1
 sleep 3
 
 if systemctl is-active --quiet gemini-v6.service && nft list table ip gv6 >/dev/null 2>&1; then
-    say "OK: proxy running on :$PORT, rules active."
+    say "OK: proxy running on :$PORT, rules active. IPv6 used: ${SRC:-the server default}"
     say "now try Gemini from a phone connected through this server."
     say "status:  bash gemini-v6.sh --check      undo:  bash gemini-v6.sh --remove"
 else
