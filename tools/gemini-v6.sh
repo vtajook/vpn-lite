@@ -114,6 +114,18 @@ import (
 // srcV6: the IPv6 address Google-bound connections leave from (empty = the server's default)
 var srcV6 = net.ParseIP(os.Getenv("GV6_SRC"))
 
+// every connection the proxy itself opens carries this mark, so the nft rules for traffic that starts on this
+// server (v2ray, SSH users) never redirect the proxy's own connections back into the proxy
+func markSocket(network, address string, c syscall.RawConn) error {
+	var serr error
+	if err := c.Control(func(fd uintptr) {
+		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, 0x6767)
+	}); err != nil {
+		return err
+	}
+	return serr
+}
+
 var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "music.youtube.com", "youtubei.googleapis.com", "spotify.com"}
 
 func matches(host string) bool {
@@ -207,7 +219,7 @@ func dial6(host string) (net.Conn, error) {
 		if ip.IP.To4() != nil {
 			continue
 		}
-		d := net.Dialer{Timeout: 5 * time.Second}
+		d := net.Dialer{Timeout: 5 * time.Second, Control: markSocket}
 		if srcV6 != nil {
 			d.LocalAddr = &net.TCPAddr{IP: srcV6}
 		}
@@ -264,7 +276,7 @@ func handle(c *net.TCPConn) {
 		}
 	}
 	if up == nil {
-		u, e := net.DialTimeout("tcp", dst, 8*time.Second)
+		u, e := (&net.Dialer{Timeout: 8 * time.Second, Control: markSocket}).Dial("tcp", dst)
 		if e != nil {
 			return
 		}
@@ -322,7 +334,7 @@ except Exception:
     pass')
 [ -n "$RANGES" ] || RANGES="142.250.0.0/15, 172.217.0.0/16, 216.58.192.0/19, 74.125.0.0/16, 173.194.0.0/16, 209.85.128.0/17, 64.233.160.0/19"
 
-IFS_LIST='"vl*" "ppp*" "vc*"'
+IFS_LIST='"vl*" "ppp*" "vc*" "tun*" "wg*"'
 {
     echo "table ip gv6"
     echo "delete table ip gv6"
@@ -334,11 +346,19 @@ IFS_LIST='"vl*" "ppp*" "vc*"'
     for i in $IFS_LIST; do echo "        iifname $i ip daddr @g tcp dport 443 redirect to :$PORT"; done
     for i in $IFS_LIST; do echo "        iifname $i ip daddr @x tcp dport 443 redirect to :$PORT"; done
     echo "    }"
+    # traffic that starts ON this server (v2ray/xray outbounds, SSH users): same steering, except the proxy's own marked sockets
+    echo "    chain out { type nat hook output priority -100; policy accept;"
+    echo "        meta mark != 0x6767 ip daddr @g tcp dport 443 redirect to :$PORT"
+    echo "        meta mark != 0x6767 ip daddr @x tcp dport 443 redirect to :$PORT"
+    echo "    }"
+    echo "    chain quicout { type filter hook output priority filter; policy accept;"
+    echo "        ip daddr @g udp dport 443 reject"
+    echo "    }"
     echo "    chain quic { type filter hook forward priority filter; policy accept;"
     for i in $IFS_LIST; do echo "        iifname $i ip daddr @g udp dport 443 reject"; done
     echo "    }"
     echo "    chain in { type filter hook input priority filter; policy accept;"
-    echo "        tcp dport $PORT iifname != \"lo\" iifname != \"vl*\" iifname != \"ppp*\" iifname != \"vc*\" drop"
+    echo "        tcp dport $PORT iifname != \"lo\" iifname != \"vl*\" iifname != \"ppp*\" iifname != \"vc*\" iifname != \"tun*\" iifname != \"wg*\" drop"
     echo "    }"
     echo "}"
 } > "$DIR/rules.nft"

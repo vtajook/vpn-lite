@@ -19,6 +19,18 @@ import (
 // srcV6: the IPv6 address Google-bound connections leave from (empty = the server's default)
 var srcV6 = net.ParseIP(os.Getenv("GV6_SRC"))
 
+// every connection the proxy itself opens carries this mark, so the nft rules for traffic that starts on this
+// server (v2ray, SSH users) never redirect the proxy's own connections back into the proxy
+func markSocket(network, address string, c syscall.RawConn) error {
+	var serr error
+	if err := c.Control(func(fd uintptr) {
+		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, 0x6767)
+	}); err != nil {
+		return err
+	}
+	return serr
+}
+
 var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "music.youtube.com", "youtubei.googleapis.com", "spotify.com"}
 
 func matches(host string) bool {
@@ -112,7 +124,7 @@ func dial6(host string) (net.Conn, error) {
 		if ip.IP.To4() != nil {
 			continue
 		}
-		d := net.Dialer{Timeout: 5 * time.Second}
+		d := net.Dialer{Timeout: 5 * time.Second, Control: markSocket}
 		if srcV6 != nil {
 			d.LocalAddr = &net.TCPAddr{IP: srcV6}
 		}
@@ -169,7 +181,7 @@ func handle(c *net.TCPConn) {
 		}
 	}
 	if up == nil {
-		u, e := net.DialTimeout("tcp", dst, 8*time.Second)
+		u, e := (&net.Dialer{Timeout: 8 * time.Second, Control: markSocket}).Dial("tcp", dst)
 		if e != nil {
 			return
 		}
