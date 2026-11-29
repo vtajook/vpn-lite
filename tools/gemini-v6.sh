@@ -19,9 +19,10 @@ PORT=8443
 say() { printf '%s\n' "$*"; }
 
 remove_all() {
+    systemctl disable --now gemini-v6-refresh.timer >/dev/null 2>&1
     systemctl disable --now gemini-v6.service >/dev/null 2>&1
     nft delete table ip gv6 >/dev/null 2>&1
-    rm -f "$UNITDIR/gemini-v6.service"
+    rm -f "$UNITDIR/gemini-v6.service" "$UNITDIR/gemini-v6-refresh.service" "$UNITDIR/gemini-v6-refresh.timer"
     rm -rf "$DIR"
     systemctl daemon-reload >/dev/null 2>&1
 }
@@ -82,7 +83,7 @@ import (
 	"time"
 )
 
-var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "music.youtube.com", "youtubei.googleapis.com"}
+var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "music.youtube.com", "youtubei.googleapis.com", "spotify.com"}
 
 func matches(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
@@ -293,8 +294,11 @@ IFS_LIST='"vl*" "ppp*" "vc*"'
     echo "delete table ip gv6"
     echo "table ip gv6 {"
     echo "    set g { type ipv4_addr; flags interval; elements = { $RANGES } }"
+    # x: addresses of non-Google names (Spotify), filled from DNS by the refresh job; entries expire by themselves
+    echo "    set x { type ipv4_addr; flags timeout; timeout 2d; }"
     echo "    chain pre { type nat hook prerouting priority dstnat; policy accept;"
     for i in $IFS_LIST; do echo "        iifname $i ip daddr @g tcp dport 443 redirect to :$PORT"; done
+    for i in $IFS_LIST; do echo "        iifname $i ip daddr @x tcp dport 443 redirect to :$PORT"; done
     echo "    }"
     echo "    chain quic { type filter hook forward priority filter; policy accept;"
     for i in $IFS_LIST; do echo "        iifname $i ip daddr @g udp dport 443 reject"; done
@@ -304,6 +308,22 @@ IFS_LIST='"vl*" "ppp*" "vc*"'
     echo "    }"
     echo "}"
 } > "$DIR/rules.nft"
+
+cat > "$DIR/refresh.sh" <<'RFEOF'
+#!/bin/bash
+# resolve the Spotify names a few times (DNS answers rotate) and put their IPv4s into the redirect set
+NAMES="open.spotify.com apresolve.spotify.com api.spotify.com spclient.wg.spotify.com login5.spotify.com dealer.spotify.com guc3-spclient.spotify.com gew1-spclient.spotify.com gue1-spclient.spotify.com"
+for round in 1 2 3; do
+    for n in $NAMES; do
+        for ip in $(getent ahostsv4 "$n" 2>/dev/null | awk '{print $1}' | sort -u); do
+            nft add element ip gv6 x "{ $ip }" 2>/dev/null
+        done
+    done
+    sleep 2
+done
+exit 0
+RFEOF
+chmod 755 "$DIR/refresh.sh"
 
 nft -c -f "$DIR/rules.nft" || { say "the nft rules did not validate. Removing; nothing was changed."; remove_all; exit 1; }
 
@@ -315,7 +335,7 @@ After=network-online.target
 [Service]
 ExecStart=$DIR/gemini-v6
 # rules exist only while the proxy runs: a dead proxy never swallows Google traffic
-ExecStartPost=/bin/sh -c 'sleep 1; nft -f $DIR/rules.nft'
+ExecStartPost=/bin/sh -c 'sleep 1; nft -f $DIR/rules.nft; $DIR/refresh.sh'
 ExecStopPost=/bin/sh -c 'nft delete table ip gv6 2>/dev/null; true'
 Restart=always
 RestartSec=1
@@ -325,8 +345,29 @@ Environment=GV6_LISTEN=0.0.0.0:$PORT
 WantedBy=multi-user.target
 EOF
 
+cat > "$UNITDIR/gemini-v6-refresh.service" <<EOF
+[Unit]
+Description=refresh the Spotify address set of gemini-v6
+
+[Service]
+Type=oneshot
+ExecStart=$DIR/refresh.sh
+EOF
+cat > "$UNITDIR/gemini-v6-refresh.timer" <<EOF
+[Unit]
+Description=refresh the Spotify address set every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
 systemctl enable --now gemini-v6.service >/dev/null 2>&1
+systemctl enable --now gemini-v6-refresh.timer >/dev/null 2>&1
 sleep 3
 
 if systemctl is-active --quiet gemini-v6.service && nft list table ip gv6 >/dev/null 2>&1; then
