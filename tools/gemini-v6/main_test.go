@@ -46,7 +46,7 @@ func TestSNI(t *testing.T) {
 
 func TestMatches(t *testing.T) {
 	for h, want := range map[string]bool{"gemini.google.com": true, "GEMINI.google.com.": true, "x.gemini.google.com": true,
-		"generativelanguage.googleapis.com": true, "www.google.com": false, "notgemini.google.com": false, "youtube.com": false} {
+		"generativelanguage.googleapis.com": true, "flow.google.com": true, "labs.google": true, "www.labs.google": true, "aisandbox-pa.googleapis.com": true, "www.google.com": false, "notgemini.google.com": false, "youtube.com": false} {
 		if matches(h) != want {
 			t.Errorf("matches(%q) != %v", h, want)
 		}

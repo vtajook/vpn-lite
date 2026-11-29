@@ -82,7 +82,7 @@ import (
 	"time"
 )
 
-var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev"}
+var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com"}
 
 func matches(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
