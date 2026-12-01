@@ -769,7 +769,7 @@ func (a *API) agDelClient(w http.ResponseWriter, r *http.Request) {
 	var created, used, total, expiry int64
 	gone := false
 	if acc != nil {
-		email, created, used, total, expiry = acc.Email, acc.CreatedAt, acc.Up+acc.Down, acc.TotalGB, acc.ExpiryTime
+		email, created, used, total, expiry = acc.Email, acc.CreatedAt, acc.used(), acc.TotalGB, acc.ExpiryTime
 		gone = len(delInt(append([]int(nil), acc.Inbounds...), id)) == 0
 	}
 	a.st.mu.RUnlock()
@@ -806,7 +806,7 @@ func (a *API) agResetCore(w http.ResponseWriter, r *http.Request) {
 	var used, total int64
 	var svc string
 	if mine(sub, acc) {
-		used, total, email = acc.Up+acc.Down, acc.TotalGB, acc.Email
+		used, total, email = acc.used(), acc.TotalGB, acc.Email
 		svc = a.st.svcLocked(acc.Inbounds)
 	} else {
 		acc = nil
@@ -1052,7 +1052,7 @@ func (a *API) agBulk(w http.ResponseWriter, r *http.Request) {
 		a.st.mu.Lock()
 		for _, e := range req.Emails {
 			if acc := a.st.st.Accounts[ekey(e)]; mine(sub, acc) {
-				dels = append(dels, del{acc.Email, acc.CreatedAt, acc.Up + acc.Down, acc.TotalGB, acc.ExpiryTime})
+				dels = append(dels, del{acc.Email, acc.CreatedAt, acc.used(), acc.TotalGB, acc.ExpiryTime})
 				reload = append(reload, acc.Inbounds...)
 				delete(a.st.st.Accounts, ekey(e))
 			}
@@ -1164,6 +1164,9 @@ func (a *API) agRenew(r *http.Request, me int, sub map[int]bool, q renewReq) (in
 		oldExp := acc.ExpiryTime
 		acc.ExpiryTime = max(acc.ExpiryTime, now) + q.DaysMs
 		acc.shiftPeriod(oldExp, acc.ExpiryTime, now)
+		if qt.Kind == "renew" { // a plain renewal starts a new period; adding days or GB does not
+			a.st.renewResetLocked(acc, oldExp, acc.ExpiryTime)
+		}
 	}
 	if q.Fresh {
 		acc.TotalGB = int64(math.Round(q.GB * gib))
@@ -1837,7 +1840,7 @@ func (a *API) agAgents(w http.ResponseWriter, r *http.Request) {
 			counts[acc.Owner] = c
 		}
 		c.n++
-		c.used += acc.Up + acc.Down
+		c.used += acc.used()
 		if statusOf(acc, now) == "active" {
 			c.active++
 		}
@@ -2773,15 +2776,15 @@ func (a *API) agDashboard(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			own++
-			usedSum += acc.Up + acc.Down
+			usedSum += acc.used()
 			s := statusOf(acc, now)
 			st[s]++
 			online += on[strings.ToLower(acc.Email)]
 			if s == "active" && acc.ExpiryTime > 0 && acc.ExpiryTime-now < 3*dayMs {
-				expiring = append(expiring, acct{acc.Email, acc.ExpiryTime, acc.Up + acc.Down, acc.TotalGB})
+				expiring = append(expiring, acct{acc.Email, acc.ExpiryTime, acc.used(), acc.TotalGB})
 			}
-			if s == "active" && acc.TotalGB > 0 && float64(acc.Up+acc.Down) >= 0.9*float64(acc.TotalGB) {
-				low = append(low, acct{acc.Email, acc.ExpiryTime, acc.Up + acc.Down, acc.TotalGB})
+			if s == "active" && acc.TotalGB > 0 && float64(acc.used()) >= 0.9*float64(acc.TotalGB) {
+				low = append(low, acct{acc.Email, acc.ExpiryTime, acc.used(), acc.TotalGB})
 			}
 		}
 		a.st.mu.RUnlock()

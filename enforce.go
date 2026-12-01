@@ -332,6 +332,7 @@ func (s *Store) AddTraffic(email string, up, down int64) (depleted bool) {
 	acc.Up += up
 	acc.Down += down
 	acc.AllTime += up + down
+	acc.Daily = addDay(acc.Daily, dayNum(nowMs()), up, down)
 	acc.LastOnline = nowMs()
 	s.touchTraffic()
 	return acc.overQuota()
@@ -355,6 +356,7 @@ func (s *Store) EnforceLoop(stop <-chan struct{}) {
 // enforceOnce kicks the sessions of accounts that are disabled, expired, depleted or gone.
 // Nothing else ever disconnects a user from here.
 func (s *Store) enforceOnce() {
+	s.throttleSweep()
 	now := nowMs()
 	seen := map[string]bool{}
 	for _, sn := range Sessions.Snapshot() {

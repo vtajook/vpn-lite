@@ -166,7 +166,7 @@ func nowMs() int64 { return time.Now().UnixMilli() }
 func itoa(i int) string { return strconv.Itoa(i) }
 
 func (a *Account) expired(now int64) bool { return a.ExpiryTime > 0 && a.ExpiryTime <= now }
-func (a *Account) overQuota() bool        { return a.TotalGB > 0 && a.Up+a.Down >= a.TotalGB }
+func (a *Account) overQuota() bool        { return a.TotalGB > 0 && a.used() >= a.TotalGB }
 
 func containsFold(s, sub string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(sub))

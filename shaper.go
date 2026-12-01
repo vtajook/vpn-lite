@@ -112,7 +112,7 @@ func (s *shaper) Apply(sess *Session) {
 	acc := s.st.st.Accounts[ekey(sess.Email)]
 	var down, up int
 	if acc != nil {
-		down, up = acc.SpeedDown, acc.SpeedUp
+		down, up = s.st.effSpeed(acc)
 	}
 	s.st.mu.RUnlock()
 	s.submit(func() {

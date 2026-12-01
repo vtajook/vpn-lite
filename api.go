@@ -527,6 +527,7 @@ func (a *API) updateClient(w http.ResponseWriter, r *http.Request) {
 	oldExp, oldTotal := acc.ExpiryTime, acc.TotalGB
 	acc.TotalGB, acc.ExpiryTime, acc.LimitIP = c.TotalGB, c.ExpiryTime, c.LimitIP
 	acc.shiftPeriod(oldExp, acc.ExpiryTime, nowMs())
+	renewed := a.st.renewResetLocked(acc, oldExp, acc.ExpiryTime)
 	acc.TgID, acc.Comment, acc.Reset = c.TgID, c.Comment, c.Reset
 	speedChanged := acc.SpeedDown != c.SpeedDown || acc.SpeedUp != c.SpeedUp
 	acc.SpeedDown, acc.SpeedUp = c.SpeedDown, c.SpeedUp
@@ -551,6 +552,9 @@ func (a *API) updateClient(w http.ResponseWriter, r *http.Request) {
 	newExp, newTotal := acc.ExpiryTime, acc.TotalGB
 	dead := !acc.Enable || acc.expired(nowMs()) || acc.overQuota()
 	a.st.mu.Unlock()
+	if renewed {
+		go a.st.throttleSweep()
+	}
 	if oldExp != newExp || oldTotal != newTotal {
 		auditAcc("update", email, oldExp, newExp, oldTotal, newTotal, r)
 	}

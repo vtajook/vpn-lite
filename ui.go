@@ -111,6 +111,7 @@ func (a *API) uiRoutes(mux *http.ServeMux) {
 	u("POST", "/backupNow", a.uiBackupNow)
 	u("POST", "/import", a.uiImport)
 	u("POST", "/applyLimits", a.uiApplyLimits)
+	u("POST", "/resetUsage", a.uiResetUsage)
 }
 
 type accountRow struct {
@@ -123,6 +124,12 @@ type accountRow struct {
 	Total      int64  `json:"total"`
 	Up         int64  `json:"up"`
 	Down       int64  `json:"down"`
+	Used       int64  `json:"used"`  // what counts against the cap (download only unless the setting says both)
+	Today      int64  `json:"today"` // traffic today / yesterday / last 7 / last 30 days (same counting as used)
+	Yesterday  int64  `json:"yday"`
+	Week       int64  `json:"d7"`
+	Month      int64  `json:"d30"`
+	Throttled  bool   `json:"throttled"`
 	Expiry     int64  `json:"expiry"`
 	Period     int64  `json:"period"`
 	LimitEff   int    `json:"limitEff"` // simultaneous connections allowed (the panel default when the account has none)
@@ -235,6 +242,11 @@ func (a *API) uiAccounts(w http.ResponseWriter, r *http.Request) {
 			if o == 0 {
 				continue
 			}
+		case "heavy": // every account, heaviest first (sorted below)
+		case "throttled":
+			if _, on := a.st.throttledLocked(acc); !on {
+				continue
+			}
 		default:
 			if st != status {
 				continue
@@ -244,18 +256,32 @@ func (a *API) uiAccounts(w http.ResponseWriter, r *http.Request) {
 			!strings.Contains(strings.ToLower(acc.Comment), q) {
 			continue
 		}
-		rows = append(rows, accountRow{Email: acc.Email, Username: acc.Username, Password: acc.Password, SubID: acc.SubID,
+		dayT := dayNum(now)
+		pick := func(from, to int) int64 {
+			up, down := sumDays(acc.Daily, from, to)
+			if usageBoth.Load() {
+				return up + down
+			}
+			return down
+		}
+		_, thr := a.st.throttledLocked(acc)
+		rows = append(rows, accountRow{Used: acc.used(), Today: pick(dayT, dayT), Yesterday: pick(dayT-1, dayT-1), Week: pick(dayT-6, dayT), Month: pick(dayT-29, dayT), Throttled: thr, Email: acc.Email, Username: acc.Username, Password: acc.Password, SubID: acc.SubID,
 			Inbounds: append([]int(nil), acc.Inbounds...), Enable: acc.Enable, Total: acc.TotalGB, Up: acc.Up, Down: acc.Down,
 			Expiry: acc.ExpiryTime, Period: acc.Period, RateDown: rates[strings.ToLower(acc.Email)][0], RateUp: rates[strings.ToLower(acc.Email)][1], LimitEff: effLimit(acc, a.st.st.Global.DefaultLimit), LimitIP: acc.LimitIP, SpeedDown: acc.SpeedDown, SpeedUp: acc.SpeedUp, Single: acc.SingleProto, Reset: acc.Reset,
 			Comment: acc.Comment, Online: o, LastOnline: acc.LastOnline, Status: st, Owner: acc.Owner, Customer: acc.Customer, Created: acc.CreatedAt})
 	}
 	a.st.mu.RUnlock()
 	less := map[string]func(i, j int) bool{
-		"used": func(i, j int) bool { return rows[i].Up+rows[i].Down > rows[j].Up+rows[j].Down },
+		"used":  func(i, j int) bool { return rows[i].Used > rows[j].Used },
+		"least": func(i, j int) bool { return rows[i].Used < rows[j].Used },
+		"heavy": func(i, j int) bool { return rows[i].Used > rows[j].Used },
 		"expiry": func(i, j int) bool {
 			return rows[i].Expiry != 0 && (rows[j].Expiry == 0 || rows[i].Expiry < rows[j].Expiry)
 		},
 		"last": func(i, j int) bool { return rows[i].LastOnline > rows[j].LastOnline },
+	}
+	if status == "heavy" && sortBy == "" {
+		sortBy = "heavy"
 	}
 	f := less[sortBy]
 	if f == nil {
@@ -326,6 +352,7 @@ func (a *API) uiSummary(w http.ResponseWriter, r *http.Request) {
 		ins = append(ins, row)
 	}
 	n := len(a.st.st.Accounts)
+	traffic := trafficPeriods(a.st.st.Daily, now)
 	used, totUp, totDown = a.st.st.Global.TotalUsed, a.st.st.Global.TotalUp, a.st.st.Global.TotalDown
 	a.st.mu.RUnlock()
 	byIn := map[int]int{}
@@ -344,7 +371,7 @@ func (a *API) uiSummary(w http.ResponseWriter, r *http.Request) {
 		liveUp += r[1]
 	}
 	ok(w, "", map[string]any{"liveDown": liveDown, "liveUp": liveUp, "accounts": n, "status": cnt, "usedBytes": used, "totalUp": totUp, "totalDown": totDown, "sessions": len(sess),
-		"onlineUsers": len(users), "inbounds": ins, "sys": readSys()})
+		"onlineUsers": len(users), "traffic": traffic, "usageBoth": usageBoth.Load(), "inbounds": ins, "sys": readSys()})
 }
 
 func (a *API) uiSessions(w http.ResponseWriter, r *http.Request) {
@@ -443,6 +470,7 @@ func (a *API) uiBulk(w http.ResponseWriter, r *http.Request) {
 				oldExp := acc.ExpiryTime
 				acc.ExpiryTime = base + int64((req.Days*24+req.Hours)*3600000)
 				acc.shiftPeriod(oldExp, acc.ExpiryTime, nowMs())
+				a.st.renewResetLocked(acc, oldExp, acc.ExpiryTime)
 			}
 			if req.GB > 0 && acc.TotalGB > 0 {
 				acc.TotalGB += int64(req.GB * 1073741824)
@@ -588,6 +616,14 @@ func (a *API) uiSetSettings(w http.ResponseWriter, r *http.Request) {
 	cur := &a.st.st.Global
 	cur.LimitStrategy, cur.EvictGraceSec = g.LimitStrategy, g.EvictGraceSec
 	cur.DefaultSingleProto = g.DefaultSingleProto
+	cur.UsageBoth, cur.NoRenewReset, cur.ThrottleOn = g.UsageBoth, g.NoRenewReset, g.ThrottleOn
+	usageBoth.Store(g.UsageBoth)
+	if g.ThrottleGB >= 1 && g.ThrottleGB <= 100000 {
+		cur.ThrottleGB = g.ThrottleGB
+	}
+	if g.ThrottleMbit >= 1 && g.ThrottleMbit <= 10000 {
+		cur.ThrottleMbit = g.ThrottleMbit
+	}
 	cur.AllowMultiProto = g.AllowMultiProto
 	routeChanged := cur.IranDirect != g.IranDirect
 	cur.IranDirect = g.IranDirect
@@ -608,6 +644,7 @@ func (a *API) uiSetSettings(w http.ResponseWriter, r *http.Request) {
 	cur.BasePath, cur.TLSCert, cur.TLSKey = bp, strings.TrimSpace(g.TLSCert), strings.TrimSpace(g.TLSKey)
 	a.st.touch()
 	a.st.mu.Unlock()
+	go a.st.throttleSweep()
 	if routeChanged {
 		a.d.ReloadInbound(0) // regenerate the OpenVPN/Cisco configs; the daemons restart once
 	}

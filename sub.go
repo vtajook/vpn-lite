@@ -122,7 +122,7 @@ func (a *API) subLookup(subID, reqHost string) (v subView, acc *Account, ok bool
 		}
 	}
 	v = subView{Username: acc.Username, Password: acc.Password, Status: statusOf(acc, now), Expiry: acc.ExpiryTime,
-		Used: acc.Up + acc.Down, Total: acc.TotalGB, Devices: limit, Days: int((acc.Period + 43199999) / 86400000)}
+		Used: acc.used(), Total: acc.TotalGB, Devices: limit, Days: int((acc.Period + 43199999) / 86400000)}
 	if acc.ExpiryTime > 0 {
 		v.DaysLeft = int((acc.ExpiryTime - now + 86399999) / 86400000)
 		if acc.ExpiryTime <= now {

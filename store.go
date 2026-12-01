@@ -34,24 +34,25 @@ type Inbound struct {
 
 // Account is one sellable identity. It may be a member of several inbounds.
 type Account struct {
-	Email      string `json:"email"`
-	Username   string `json:"username"` // VPN login name (client "id" in the old API)
-	Password   string `json:"password"` // identity for the credential protocols
-	SubID      string `json:"subId"`
-	Enable     bool   `json:"enable"`
-	TotalGB    int64  `json:"totalGB"` // bytes, despite the name
-	ExpiryTime int64  `json:"expiryTime"`
-	Period     int64  `json:"period,omitempty"` // ms of validity bought in total (every renewal adds to it); 0 = unlimited or unknown
-	LimitIP    int    `json:"limitIp"`
-	TgID       int64  `json:"tgId"`
-	Comment    string `json:"comment"`
-	Reset      int    `json:"reset"`
-	Up         int64  `json:"up"`
-	Down       int64  `json:"down"`
-	AllTime    int64  `json:"allTime"`
-	LastOnline int64  `json:"lastOnline"`
-	SpeedDown  int    `json:"speedDown"` // KB/s, 0 = unlimited (server -> client)
-	SpeedUp    int    `json:"speedUp"`   // KB/s, 0 = unlimited (client -> server)
+	Email      string   `json:"email"`
+	Username   string   `json:"username"` // VPN login name (client "id" in the old API)
+	Password   string   `json:"password"` // identity for the credential protocols
+	SubID      string   `json:"subId"`
+	Enable     bool     `json:"enable"`
+	TotalGB    int64    `json:"totalGB"` // bytes, despite the name
+	ExpiryTime int64    `json:"expiryTime"`
+	Period     int64    `json:"period,omitempty"` // ms of validity bought in total (every renewal adds to it); 0 = unlimited or unknown
+	LimitIP    int      `json:"limitIp"`
+	TgID       int64    `json:"tgId"`
+	Comment    string   `json:"comment"`
+	Reset      int      `json:"reset"`
+	Up         int64    `json:"up"`
+	Down       int64    `json:"down"`
+	AllTime    int64    `json:"allTime"`
+	LastOnline int64    `json:"lastOnline"`
+	Daily      []DayUse `json:"daily,omitempty"` // traffic of the last ~35 days, one entry per day
+	SpeedDown  int      `json:"speedDown"`       // KB/s, 0 = unlimited (server -> client)
+	SpeedUp    int      `json:"speedUp"`         // KB/s, 0 = unlimited (client -> server)
 	// SingleProto: although the account is served on several protocols, only ONE protocol
 	// may have live sessions at a time (OpenVPN udp+tcp count as one protocol).
 	SingleProto bool  `json:"singleProto"`
@@ -76,6 +77,52 @@ type State struct {
 	Secret      string              `json:"secret"`       // cookie signing key
 	RadiusKey   string              `json:"radiusSecret"` // shared secret for RADIUS clients
 	Global      GlobalSettings      `json:"global"`
+	Daily       []DayUse            `json:"daily,omitempty"` // whole-server traffic per day
+}
+
+// DayUse is the traffic of one day (D = days since 1970 in Iran time, Up = from clients, Down = to clients).
+type DayUse struct {
+	D    int   `json:"d"`
+	Up   int64 `json:"u"`
+	Down int64 `json:"x"`
+}
+
+const dailyKeep = 35
+
+func dayNum(ms int64) int { return int((ms/1000 + 12600) / 86400) } // Iran time, no DST
+
+func addDay(list []DayUse, d int, up, down int64) []DayUse {
+	if n := len(list); n > 0 && list[n-1].D == d {
+		list[n-1].Up += up
+		list[n-1].Down += down
+		return list
+	}
+	list = append(list, DayUse{D: d, Up: up, Down: down})
+	if len(list) > dailyKeep {
+		list = append([]DayUse(nil), list[len(list)-dailyKeep:]...)
+	}
+	return list
+}
+
+// sumDays adds up the entries from day `from` to day `to` (inclusive).
+func sumDays(list []DayUse, from, to int) (up, down int64) {
+	for _, e := range list {
+		if e.D >= from && e.D <= to {
+			up += e.Up
+			down += e.Down
+		}
+	}
+	return
+}
+
+// usageBoth: true = an account's usage is upload + download; false (the default) = download only.
+var usageBoth atomic.Bool
+
+func (a *Account) used() int64 {
+	if usageBoth.Load() {
+		return a.Up + a.Down
+	}
+	return a.Down
 }
 
 type GlobalSettings struct {
@@ -113,7 +160,16 @@ type GlobalSettings struct {
 	TotalUsed int64 `json:"totalUsed"`
 	TotalUp   int64 `json:"totalUp"`   // lifetime bytes received from clients, all services
 	TotalDown int64 `json:"totalDown"` // lifetime bytes sent to clients
-	TotalInit bool  `json:"totalInit"` // the counter was seeded once; a manual reset must not be undone at restart
+	// UsageBoth: usage = upload + download. Off (default): only what the customer downloads counts, for the
+	// volume cap, the speed limit, the lists and the customer page.
+	UsageBoth bool `json:"usageBoth"`
+	// NoRenewReset: do not zero an account's usage when its time is extended.
+	NoRenewReset bool `json:"noRenewReset"`
+	// Heavy-user throttle: once an account has used ThrottleGB, its speed is cut to ThrottleMbit (megabit/s).
+	ThrottleOn   bool `json:"throttleOn"`
+	ThrottleGB   int  `json:"throttleGB"`
+	ThrottleMbit int  `json:"throttleMbit"`
+	TotalInit    bool `json:"totalInit"` // the counter was seeded once; a manual reset must not be undone at restart
 }
 
 type Store struct {
@@ -126,6 +182,7 @@ type Store struct {
 	dirty, trafficDirty atomic.Bool
 	flushMu             sync.Mutex // one writer of the state file at a time
 	lastFlush           time.Time
+	thr                 map[string]bool // accounts currently held at the heavy-user speed
 	stop                chan struct{}
 	done                chan struct{}
 }
@@ -169,6 +226,13 @@ func OpenStore(path string) (*Store, error) {
 			s.dirty.Store(true)
 		}
 	}
+	if s.st.Global.ThrottleGB <= 0 {
+		s.st.Global.ThrottleGB = 100
+	}
+	if s.st.Global.ThrottleMbit <= 0 {
+		s.st.Global.ThrottleMbit = 10
+	}
+	usageBoth.Store(s.st.Global.UsageBoth)
 	if s.st.Secret == "" {
 		s.st.Secret = randHex(32)
 		s.dirty.Store(true)
@@ -383,6 +447,7 @@ func (s *Store) addInboundBytes(inbound int, up, down int64) {
 	s.st.Global.TotalUp += up
 	s.st.Global.TotalDown += down
 	s.st.Global.TotalUsed += up + down
+	s.st.Daily = addDay(s.st.Daily, dayNum(nowMs()), up, down)
 	s.touchTraffic()
 	s.mu.Unlock()
 }
