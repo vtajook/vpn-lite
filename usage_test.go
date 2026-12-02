@@ -112,3 +112,23 @@ func TestResetUsageEndpoint(t *testing.T) {
 		t.Fatal("all scope zeroes everybody")
 	}
 }
+
+func TestHeavyListSortsByUsage(t *testing.T) {
+	st := testStore(t)
+	st.mu.Lock()
+	for i, d := range []int64{5, 900, 30, 0} {
+		e := string(rune('a' + i))
+		st.st.Accounts[e] = &Account{Email: e, Username: e, Enable: true, Down: d}
+	}
+	st.mu.Unlock()
+	a := &API{st: st}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/?status=heavy&sort=name&size=50", nil)
+	req.ParseForm()
+	a.uiAccounts(w, req)
+	b := w.Body.String()
+	i1, i2, i3 := strings.Index(b, `"email":"b"`), strings.Index(b, `"email":"c"`), strings.Index(b, `"email":"a"`)
+	if !(i1 >= 0 && i1 < i2 && i2 < i3) {
+		t.Fatalf("not heaviest first: %s", b)
+	}
+}

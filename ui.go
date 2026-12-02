@@ -280,14 +280,22 @@ func (a *API) uiAccounts(w http.ResponseWriter, r *http.Request) {
 		},
 		"last": func(i, j int) bool { return rows[i].LastOnline > rows[j].LastOnline },
 	}
-	if status == "heavy" && sortBy == "" {
+	if status == "heavy" && sortBy != "used" && sortBy != "least" { // the page always sends a sort (default "name")
 		sortBy = "heavy"
 	}
 	f := less[sortBy]
 	if f == nil {
 		f = func(i, j int) bool { return rows[i].Email < rows[j].Email }
 	}
-	sort.Slice(rows, f)
+	sort.SliceStable(rows, func(i, j int) bool { // ties (e.g. many zero-usage accounts) stay in name order
+		if f(i, j) {
+			return true
+		}
+		if f(j, i) {
+			return false
+		}
+		return rows[i].Email < rows[j].Email
+	})
 	total := len(rows)
 	var onlineUsers, sessions, sumDown, sumUp int64
 	for i := range rows { // headline numbers of the whole filtered list, not just this page
