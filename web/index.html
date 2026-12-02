@@ -200,7 +200,7 @@ async function pDash(c){let agx=null;if(window.dashExtra)dashExtra().then(e=>{ag
     box("🧠","#06b6d4",t("cpu"),meter(sy.cpu,"Cores: "+(sy.cores||"-"),sy.load||"")),
     box("🧮","#eab308","RAM",meter(sy.mem,fmtB(sy.memUsed||0),fmtB(sy.memTotal||0))),
     box("⏱️","#ef4444",t("uptime"),big(fmtUp(sy.uptime))),
-    box("👤","#f59e0b",t("usertraffic"),h("div",{},big(fmtB(s.usedBytes)),two(fmtB(s.totalUp||0),fmtB(s.totalDown||0)),h("div",{class:"mu num",style:"font-size:11px"},"↓ "+fmtB(s.liveDown||0)+"/s  ↑ "+fmtB(s.liveUp||0)+"/s"))),
+    box("👤","#f59e0b",t("usertraffic"),h("div",{},big(fmtB(s.usageBoth?s.usedBytes:(s.totalDown||0))),two(fmtB(s.totalUp||0),fmtB(s.totalDown||0)),h("div",{class:"mu num",style:"font-size:11px"},"↓ "+fmtB(s.liveDown||0)+"/s  ↑ "+fmtB(s.liveUp||0)+"/s"))),
     box("📈","#10b981",t("tpd"),h("div",{class:"num",style:"font-size:13px;line-height:1.9"},[["tToday","today"],["tYday","yesterday"],["t7","d7"],["t30","d30"]].map(([k,p])=>{const x=(s.traffic||{})[p]||{up:0,down:0};return h("div",{style:"display:flex;justify-content:space-between;gap:8px;direction:ltr"},h("span",{class:"mu"},t(k)),h("span",{},"↓ "+fmtB(x.down)+(s.usageBoth?"  ↑ "+fmtB(x.up):"")))}))),
     box("🖥️","#6366f1",t("servertraffic"),h("div",{},big(fmtB((sy.netRx||0)+(sy.netTx||0))),two(fmtB(sy.netTx||0),fmtB(sy.netRx||0)),h("div",{class:"mu num",style:"font-size:11px"},"↓ "+fmtB(sy.rxBps)+"/s  ↑ "+fmtB(sy.txBps)+"/s")))),
    h("div",{class:"card",style:"display:flex;gap:8px;flex-wrap:wrap;align-items:center"},
@@ -335,7 +335,7 @@ async function pInbounds(c){
   inboundsCache=list.map(i=>{let o={};try{o=JSON.parse(i.settings||"{}")}catch(e){}return {id:i.id,remark:i.remark,protocol:i.protocol,port:i.port,domain:(o.connDomain||"").trim(),psk:(i.protocol==="l2tp"&&o.ipsecEnable!==false)?(o.ipsecPsk||""):""}});
   const stat=(v,l)=>h("div",{class:"card stat",style:"--c:#6366f1"},h("b",{class:"num",style:"direction:ltr"},v),h("span",{},l));
   const pill=(n,c,s2)=>h("span",{class:"pill "+c,style:s2||""},n);
-  const head=h("div",{class:"grid"},stat("↓ "+fmtB(s.totalDown||0)+"  ↑ "+fmtB(s.totalUp||0),t("rxtx")),stat(fmtB(s.usedBytes||0),t("totalused")),stat(list.length,t("totalin")),
+  const head=h("div",{class:"grid"},stat("↓ "+fmtB(s.totalDown||0)+"  ↑ "+fmtB(s.totalUp||0),t("rxtx")),stat(fmtB(s.usageBoth?(s.usedBytes||0):(s.totalDown||0)),t("totalused")),stat(list.length,t("totalin")),
    h("div",{class:"card stat",style:"--c:#10b981"},h("div",{style:"display:flex;gap:6px;flex-wrap:wrap"},pill(s.accounts,"active"),pill(st.expired||0,"expired"),pill(s.onlineUsers||0,"","background:#3b82f633;color:#60a5fa")),h("span",{},t("users"))));
   const rows=list.filter(i=>{const x=by[i.id]||{};const hay=((i.remark||"")+" "+i.protocol+" "+(x.domain||"")+" "+i.port).toLowerCase();return !q||hay.includes(q)}).map(i=>{
    const x=by[i.id]||{};const dom=(x.domain||location.hostname)+":"+i.port;
