@@ -130,6 +130,8 @@ type accountRow struct {
 	Week       int64  `json:"d7"`
 	Month      int64  `json:"d30"`
 	Throttled  bool   `json:"throttled"`
+	Cycle      int64  `json:"cycle"` // usage the speed limit looks at
+	Allow      int64  `json:"allow"` // usage allowed before the speed limit (base x purchased months)
 	Expiry     int64  `json:"expiry"`
 	Period     int64  `json:"period"`
 	LimitEff   int    `json:"limitEff"` // simultaneous connections allowed (the panel default when the account has none)
@@ -265,7 +267,7 @@ func (a *API) uiAccounts(w http.ResponseWriter, r *http.Request) {
 			return down
 		}
 		_, thr := a.st.throttledLocked(acc)
-		rows = append(rows, accountRow{Used: acc.used(), Today: pick(dayT, dayT), Yesterday: pick(dayT-1, dayT-1), Week: pick(dayT-6, dayT), Month: pick(dayT-29, dayT), Throttled: thr, Email: acc.Email, Username: acc.Username, Password: acc.Password, SubID: acc.SubID,
+		rows = append(rows, accountRow{Used: acc.used(), Today: pick(dayT, dayT), Yesterday: pick(dayT-1, dayT-1), Week: pick(dayT-6, dayT), Month: pick(dayT-29, dayT), Throttled: thr, Cycle: acc.cycUsed(now), Allow: int64(a.st.st.Global.ThrottleGB) * acc.months(now) * gibBytes, Email: acc.Email, Username: acc.Username, Password: acc.Password, SubID: acc.SubID,
 			Inbounds: append([]int(nil), acc.Inbounds...), Enable: acc.Enable, Total: acc.TotalGB, Up: acc.Up, Down: acc.Down,
 			Expiry: acc.ExpiryTime, Period: acc.Period, RateDown: rates[strings.ToLower(acc.Email)][0], RateUp: rates[strings.ToLower(acc.Email)][1], LimitEff: effLimit(acc, a.st.st.Global.DefaultLimit), LimitIP: acc.LimitIP, SpeedDown: acc.SpeedDown, SpeedUp: acc.SpeedUp, Single: acc.SingleProto, Reset: acc.Reset,
 			Comment: acc.Comment, Online: o, LastOnline: acc.LastOnline, Status: st, Owner: acc.Owner, Customer: acc.Customer, Created: acc.CreatedAt})

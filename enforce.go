@@ -332,6 +332,9 @@ func (s *Store) AddTraffic(email string, up, down int64) (depleted bool) {
 	acc.Up += up
 	acc.Down += down
 	acc.AllTime += up + down
+	acc.rollCycle(nowMs())
+	acc.CycUp += up
+	acc.CycDown += down
 	acc.Daily = addDay(acc.Daily, dayNum(nowMs()), up, down)
 	acc.LastOnline = nowMs()
 	s.touchTraffic()

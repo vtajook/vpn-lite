@@ -25,9 +25,9 @@ func TestUsageModeAndThrottle(t *testing.T) {
 	usageBoth.Store(false)
 
 	st.mu.Lock()
-	st.st.Accounts["h"] = &Account{Email: "h", Enable: true, Down: 120 * gibBytes}
-	st.st.Accounts["l"] = &Account{Email: "l", Enable: true, Down: 10 * gibBytes, SpeedDown: 100}
-	st.st.Accounts["m"] = &Account{Email: "m", Enable: true, Down: 150 * gibBytes, SpeedDown: 50, SpeedUp: 50}
+	st.st.Accounts["h"] = &Account{Email: "h", Enable: true, Down: 120 * gibBytes, CycDown: 120 * gibBytes}
+	st.st.Accounts["l"] = &Account{Email: "l", Enable: true, Down: 10 * gibBytes, CycDown: 10 * gibBytes, SpeedDown: 100}
+	st.st.Accounts["m"] = &Account{Email: "m", Enable: true, Down: 150 * gibBytes, CycDown: 150 * gibBytes, SpeedDown: 50, SpeedUp: 50}
 	g := &st.st.Global
 	g.ThrottleGB, g.ThrottleMbit = 100, 10
 	st.mu.Unlock()
@@ -130,5 +130,49 @@ func TestHeavyListSortsByUsage(t *testing.T) {
 	i1, i2, i3 := strings.Index(b, `"email":"b"`), strings.Index(b, `"email":"c"`), strings.Index(b, `"email":"a"`)
 	if !(i1 >= 0 && i1 < i2 && i2 < i3) {
 		t.Fatalf("not heaviest first: %s", b)
+	}
+}
+
+func TestThrottlePerPurchasedMonth(t *testing.T) {
+	st := testStore(t)
+	defer usageBoth.Store(false)
+	usageBoth.Store(false)
+	const day = int64(86400000)
+	now := nowMs()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.st.Global.ThrottleOn, st.st.Global.ThrottleGB, st.st.Global.ThrottleMbit = true, 100, 10
+	limited := func(months int64, usedGB int64) bool {
+		acc := &Account{Email: "x", Enable: true, CreatedAt: now, CycStart: now, ExpiryTime: now + months*30*day, CycDown: usedGB * gibBytes}
+		_, on := st.throttledLocked(acc)
+		return on
+	}
+	if limited(1, 99) || !limited(1, 100) {
+		t.Fatal("1 month: limit at 100 GB")
+	}
+	if limited(3, 299) || !limited(3, 300) {
+		t.Fatal("3 months: limit at 300 GB")
+	}
+	if limited(6, 599) || !limited(6, 600) {
+		t.Fatal("6 months: limit at 600 GB")
+	}
+	// no expiry date: base amount per rolling 30 days
+	acc := &Account{Email: "u", CycStart: now - 31*day, CycDown: 500 * gibBytes}
+	if _, on := st.throttledLocked(acc); on {
+		t.Fatal("expired cycle of an account without expiry counts as 0")
+	}
+	acc.rollCycle(now)
+	if acc.CycDown != 0 {
+		t.Fatal("cycle must roll")
+	}
+	// renewal: usage kept (setting on) but the count restarts
+	acc = &Account{Email: "r", CreatedAt: now - 100*day, ExpiryTime: now + 10*day, CycStart: now - 100*day, CycDown: 150 * gibBytes, Down: 150 * gibBytes}
+	st.st.Global.NoRenewReset = true
+	st.renewResetLocked(acc, acc.ExpiryTime, acc.ExpiryTime+30*day)
+	if acc.CycDown != 0 || acc.Down != 150*gibBytes {
+		t.Fatal("renewal: fresh count, usage kept")
+	}
+	if m := acc.months(now); m != 1 {
+		t.Fatalf("40 days left after renewal = %d months", m)
 	}
 }

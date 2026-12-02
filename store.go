@@ -50,6 +50,9 @@ type Account struct {
 	Down       int64    `json:"down"`
 	AllTime    int64    `json:"allTime"`
 	LastOnline int64    `json:"lastOnline"`
+	CycStart   int64    `json:"cycStart,omitempty"` // start of the current 30-day cycle (the heavy-user limit counts per cycle)
+	CycUp      int64    `json:"cycUp,omitempty"`
+	CycDown    int64    `json:"cycDown,omitempty"`
 	Daily      []DayUse `json:"daily,omitempty"` // traffic of the last ~35 days, one entry per day
 	SpeedDown  int      `json:"speedDown"`       // KB/s, 0 = unlimited (server -> client)
 	SpeedUp    int      `json:"speedUp"`         // KB/s, 0 = unlimited (client -> server)
@@ -117,6 +120,53 @@ func sumDays(list []DayUse, from, to int) (up, down int64) {
 
 // usageBoth: true = an account's usage is upload + download; false (the default) = download only.
 var usageBoth atomic.Bool
+
+const cycleMs = 30 * 86400000
+
+// The heavy-user limit is per purchased month: an account bought for N months may use N x the base amount
+// before it is slowed down. The count starts at creation and at every renewal (CycStart); an account
+// without an expiry date has no purchase to measure, so it gets the base amount per rolling 30 days.
+func (a *Account) cycUsed(now int64) int64 {
+	if a.ExpiryTime <= 0 && a.CycStart != 0 && now-a.CycStart >= cycleMs {
+		return 0
+	}
+	if usageBoth.Load() {
+		return a.CycUp + a.CycDown
+	}
+	return a.CycDown
+}
+
+// months is the number of purchased months the limit is multiplied by (at least 1).
+func (a *Account) months(now int64) int64 {
+	if a.ExpiryTime <= 0 {
+		return 1
+	}
+	start := a.CycStart
+	if start == 0 {
+		start = a.CreatedAt
+	}
+	if start <= 0 || start > now {
+		start = now
+	}
+	m := (a.ExpiryTime - start + cycleMs/2) / cycleMs
+	if m < 1 {
+		m = 1
+	}
+	return m
+}
+
+func (a *Account) rollCycle(now int64) {
+	if a.CycStart == 0 {
+		a.CycStart = a.CreatedAt
+		if a.CycStart <= 0 || a.CycStart > now {
+			a.CycStart = now
+		}
+	}
+	if a.ExpiryTime <= 0 && now-a.CycStart >= cycleMs {
+		a.CycStart += (now - a.CycStart) / cycleMs * cycleMs
+		a.CycUp, a.CycDown = 0, 0
+	}
+}
 
 func (a *Account) used() int64 {
 	if usageBoth.Load() {

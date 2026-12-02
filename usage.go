@@ -13,7 +13,8 @@ func (s *Store) throttledLocked(acc *Account) (kbps int, on bool) {
 	if !g.ThrottleOn || g.ThrottleGB <= 0 || g.ThrottleMbit <= 0 {
 		return 0, false
 	}
-	if acc.used() < int64(g.ThrottleGB)*gibBytes {
+	now := nowMs()
+	if acc.cycUsed(now) < int64(g.ThrottleGB)*acc.months(now)*gibBytes {
 		return 0, false
 	}
 	return g.ThrottleMbit * 125, true // 1 megabit/s = 125 KB/s
@@ -42,7 +43,11 @@ func (s *Store) throttleSweep() {
 		s.thr = map[string]bool{}
 	}
 	var emails []string
+	now := nowMs()
 	for k, acc := range s.st.Accounts {
+		if acc.CycStart != 0 {
+			acc.rollCycle(now)
+		}
 		_, on := s.throttledLocked(acc)
 		if on == s.thr[k] {
 			continue
@@ -63,7 +68,11 @@ func (s *Store) throttleSweep() {
 // renewReset zeroes an account's usage after its time was extended (unless the admin switched that off).
 // The caller holds s.mu.
 func (s *Store) renewResetLocked(acc *Account, oldExp, newExp int64) bool {
-	if s.st.Global.NoRenewReset || oldExp <= 0 || newExp <= oldExp {
+	if oldExp <= 0 || newExp <= oldExp {
+		return false
+	}
+	acc.CycStart, acc.CycUp, acc.CycDown = nowMs(), 0, 0 // a renewal always starts a fresh count (lifts the speed limit)
+	if s.st.Global.NoRenewReset {
 		return false
 	}
 	acc.Up, acc.Down = 0, 0
@@ -89,6 +98,7 @@ func (a *API) uiResetUsage(w http.ResponseWriter, r *http.Request) {
 			n++
 		}
 		acc.Up, acc.Down = 0, 0
+		acc.CycUp, acc.CycDown = 0, 0
 	}
 	a.st.touch()
 	a.st.mu.Unlock()
