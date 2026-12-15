@@ -10,28 +10,16 @@ func ovpnTestInbound(set map[string]any) *Inbound {
 	return &Inbound{ID: 1, Port: 1194, Protocol: "openvpn", Remark: "t", Listen: "0.0.0.0", Settings: set}
 }
 
-func TestDcoServerConfig(t *testing.T) {
-	def := ovpnServerConfig(ovpnTestInbound(map[string]any{}), "udp", "/d", "/r")
-	if !strings.Contains(def, "fast-io") || strings.Contains(def, "disable-dco") || !strings.Contains(def, "BF-CBC") {
-		t.Fatal("auto mode must keep today's config")
+func TestServerConfigNeverUsesDCO(t *testing.T) {
+	defer func(f func() bool) { ovpnHasDCO = f }(ovpnHasDCO)
+	ovpnHasDCO = func() bool { return true }
+	c := ovpnServerConfig(ovpnTestInbound(map[string]any{}), "udp", "/d", "/r")
+	if !strings.Contains(c, "disable-dco") || !strings.Contains(c, "BF-CBC") || !strings.Contains(c, "fast-io") {
+		t.Fatalf("a DCO-capable binary must be told disable-dco:\n%s", c)
 	}
-	off := ovpnServerConfig(ovpnTestInbound(map[string]any{"dco": "off"}), "udp", "/d", "/r")
-	if !strings.Contains(off, "disable-dco") {
-		t.Fatal("off must disable DCO")
-	}
-	on := ovpnServerConfig(ovpnTestInbound(map[string]any{"dco": "on"}), "udp", "/d", "/r")
-	for _, bad := range []string{"fast-io", "CBC", "providers legacy", "data-ciphers-fallback", "disable-dco"} {
-		if strings.Contains(on, bad) {
-			t.Fatalf("dco on must not contain %q:\n%s", bad, on)
-		}
-	}
-	if !strings.Contains(on, "data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305") || !strings.Contains(on, "cipher AES-256-GCM") {
-		t.Fatalf("dco on: AEAD only\n%s", on)
-	}
-	// the matching client profile has no CBC either
-	cp, err := ovpnClientConfig(ovpnTestInbound(map[string]any{"dco": "on"}), "both", "h.example.com", "u", "p")
-	if err != nil || strings.Contains(cp, "CBC") {
-		t.Fatalf("client profile in dco on mode: %v\n%s", err, cp)
+	ovpnHasDCO = func() bool { return false } // OpenVPN 2.5 does not know the option
+	if strings.Contains(ovpnServerConfig(ovpnTestInbound(map[string]any{}), "udp", "/d", "/r"), "disable-dco") {
+		t.Fatal("older binary: no disable-dco")
 	}
 }
 
