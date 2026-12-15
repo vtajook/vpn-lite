@@ -829,27 +829,7 @@ func readSys() sysInfo {
 		s.DiskUsed = s.DiskTot - int64(fsb.Bavail)*int64(fsb.Bsize)
 		s.DiskPct = 100 * float64(s.DiskUsed) / float64(s.DiskTot)
 	}
-	var rx, tx int64
-	if b, err := os.ReadFile("/proc/net/dev"); err == nil {
-		for _, l := range strings.Split(string(b), "\n")[2:] {
-			i := strings.IndexByte(l, ':')
-			if i < 0 {
-				continue
-			}
-			name := strings.TrimSpace(l[:i])
-			if name == "lo" || hasAnyPrefix(name, "vl", "ppp", "vc", "docker", "veth", "br-", "virbr",
-				// tunnels to other servers carry traffic that already passed the real interface once
-				"gre", "gretap", "erspan", "tun", "tap", "sit", "ip6tnl", "ip6gre", "ipip", "wg", "vti", "ip_vti", "xfrm") {
-				continue
-			}
-			fs := strings.Fields(l[i+1:])
-			if len(fs) >= 9 {
-				r, _ := strconv.ParseInt(fs[0], 10, 64)
-				t, _ := strconv.ParseInt(fs[8], 10, 64)
-				rx, tx = rx+r, tx+t
-			}
-		}
-	}
+	rx, tx := readServerNet()
 	s.NetRx, s.NetTx = rx, tx
 	now := time.Now().UnixMilli()
 	if lastNet > 0 && now > lastNet {
