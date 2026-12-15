@@ -65,6 +65,9 @@ func TestSubscriptionPage(t *testing.T) {
 		!strings.Contains(ov.Header().Get("Content-Disposition"), "alice-udp.ovpn") {
 		t.Errorf("ovpn download: %d %s", ov.Code, ov.Body.String())
 	}
+	if fv := get("/sub/abcdef0123456789/ovpn/4/fast"); fv.Code != 200 || !strings.Contains(fv.Body.String(), "cipher AES-128-GCM") || !strings.Contains(fv.Header().Get("Content-Disposition"), "alice-fast.ovpn") {
+		t.Errorf("fast profile: %d %s", fv.Code, fv.Body.String())
+	}
 	// follow the download button exactly as a browser would: it must resolve to a file, not a 404
 	m := regexp.MustCompile(`href="([^"]*/ovpn/4/both)"`).FindStringSubmatch(body)
 	if m == nil {

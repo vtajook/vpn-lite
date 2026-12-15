@@ -26,6 +26,7 @@ type subSvc struct {
 	PSK      string `json:"psk,omitempty"`
 	Ovpn     bool   `json:"-"`
 	UDP      string `json:"ovpnUdp,omitempty"`
+	Fast     string `json:"ovpnFast,omitempty"`
 	TCP      string `json:"ovpnTcp,omitempty"`
 	Both     string `json:"ovpnBoth,omitempty"`
 }
@@ -145,6 +146,7 @@ func (a *API) subLookup(subID, reqHost string) (v subView, acc *Account, ok bool
 			s.Port = 0
 			base := fmt.Sprintf("%ssub/%s/ovpn/%d/", a.base, subID, id) // absolute path, behind the panel base path
 			s.UDP, s.TCP, s.Both = base+"udp", base+"tcp", base+"both"
+			s.Fast = base + "fast"
 		}
 		v.Services = append(v.Services, s)
 	}
@@ -294,7 +296,7 @@ button,.b{font:inherit;font-size:13px;border:1px solid var(--bd);background:var(
 <div class="r"><span class="k">آدرس سرور</span><span class="v">{{.Server}}</span><button data-c="{{.Server}}">کپی</button></div>
 {{if .Port}}<div class="r"><span class="k">پورت</span><span class="v">{{.Port}}</span></div>{{end}}
 {{if .PSK}}<div class="r"><span class="k">کلید IPsec (PSK)</span><span class="v">{{.PSK}}</span><button data-c="{{.PSK}}">کپی</button></div>{{end}}
-{{if .Ovpn}}<div class="dl"><a class="b p" href="{{.Both}}">دانلود فایل ovpn (UDP و TCP)</a><a class="b" href="{{.UDP}}">فقط UDP</a><a class="b" href="{{.TCP}}">فقط TCP</a></div>{{end}}
+{{if .Ovpn}}<div class="dl"><a class="b p" href="{{.Both}}">دانلود فایل ovpn (UDP و TCP)</a><a class="b" href="{{.UDP}}">فقط UDP</a><a class="b" href="{{.TCP}}">فقط TCP</a><a class="b" href="{{.Fast}}">سریع (UDP، مخصوص مودم و روتر)</a></div>{{end}}
 </div>{{end}}
 <div class="ft">این لینک مخصوص شماست؛ آن را با کسی به اشتراک نگذارید.</div>
 </div>

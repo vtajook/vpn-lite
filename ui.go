@@ -112,6 +112,7 @@ func (a *API) uiRoutes(mux *http.ServeMux) {
 	u("POST", "/import", a.uiImport)
 	u("POST", "/applyLimits", a.uiApplyLimits)
 	u("POST", "/resetUsage", a.uiResetUsage)
+	u("GET", "/ovpnInfo", a.uiOvpnInfo)
 }
 
 type accountRow struct {
