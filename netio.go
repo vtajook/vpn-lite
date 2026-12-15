@@ -61,9 +61,26 @@ func defaultRouteIface(route []byte) string {
 // not depend on tunnels, VPN sessions or containers running on the machine (a byte that passes a
 // GRE tunnel or a ppp link was counted again on every layer). Order: the interface named by
 // VPNLITE_NET_IFACE, the interface of the default route, then the sum of all non-virtual cards.
-func serverNetBytes(devs map[string][2]int64, forced, def string) (rx, tx int64) {
+//
+// Exception: when users reach this server through GRE tunnels from a relay (a relay in front of an
+// exit server), the main card carries every user byte twice (internet side and tunnel side), so RX
+// and TX look equal and the real download/upload split is lost. Then the GRE tunnels are the
+// measure, seen from the users: download = what the server sends into the tunnel (tunnel TX).
+func serverNetBytes(devs map[string][2]int64, forced, def string, gre []string) (rx, tx int64) {
 	if c, ok := devs[forced]; ok && forced != "" {
 		return c[0], c[1]
+	}
+	if forced == "" && len(gre) > 0 {
+		var n int
+		for _, g := range gre {
+			if c, ok := devs[g]; ok {
+				rx, tx, n = rx+c[1], tx+c[0], n+1
+			}
+		}
+		if n > 0 {
+			return rx, tx
+		}
+		rx, tx = 0, 0
 	}
 	if c, ok := devs[def]; ok && def != "" && !virtualNIC(def) {
 		return c[0], c[1]
@@ -76,11 +93,23 @@ func serverNetBytes(devs map[string][2]int64, forced, def string) (rx, tx int64)
 	return rx, tx
 }
 
+// greIfaces lists GRE tunnel interfaces whatever their name (ARPHRD_IPGRE = 778 in sysfs).
+func greIfaces(devs map[string][2]int64) []string {
+	var out []string
+	for name := range devs {
+		if b, err := os.ReadFile("/sys/class/net/" + name + "/type"); err == nil && strings.TrimSpace(string(b)) == "778" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func readServerNet() (rx, tx int64) {
 	b, err := os.ReadFile("/proc/net/dev")
 	if err != nil {
 		return 0, 0
 	}
 	route, _ := os.ReadFile("/proc/net/route")
-	return serverNetBytes(parseNetDev(b), strings.TrimSpace(os.Getenv("VPNLITE_NET_IFACE")), defaultRouteIface(route))
+	devs := parseNetDev(b)
+	return serverNetBytes(devs, strings.TrimSpace(os.Getenv("VPNLITE_NET_IFACE")), defaultRouteIface(route), greIfaces(devs))
 }
