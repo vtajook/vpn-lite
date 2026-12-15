@@ -84,6 +84,83 @@ func ovpnPool(in *Inbound, proto string) netip.Prefix {
 	return p.Masked()
 }
 
+// ovpnWorkers is how many OpenVPN processes serve one transport of an inbound (setting "workers",
+// default 1). One OpenVPN process uses one CPU core, so more workers raise the total capacity of a
+// busy server; they do not make a single user faster. The public port is spread over the workers
+// by nft (see nftLB), so every client profile keeps working unchanged. A listen address other
+// than 0.0.0.0 and a tiny custom pool keep it at 1.
+func ovpnWorkers(in *Inbound, proto string) int {
+	n := intSetting(in.Settings, "workers", 1)
+	if n < 1 {
+		n = 1
+	}
+	if n > 8 {
+		n = 8
+	}
+	if l := strings.TrimSpace(in.Listen); l != "" && l != "0.0.0.0" {
+		return 1
+	}
+	for n > 1 && ovpnPool(in, proto).Bits()+workerBits(n) > 26 {
+		n--
+	}
+	return n
+}
+
+func workerBits(n int) int {
+	b := 0
+	for 1<<b < n {
+		b++
+	}
+	return b
+}
+
+// ovpnWorkerKey names one daemon. Worker 0 keeps the historic "<id>-<proto>" so a single-worker
+// setup is byte-for-byte what it always was. The "_w" form must not start with another key + "-"
+// (sessions are matched by prefix).
+func ovpnWorkerKey(id int, proto string, k int) string {
+	if k == 0 {
+		return fmt.Sprintf("%d-%s", id, proto)
+	}
+	return fmt.Sprintf("%d-%s_w%d", id, proto, k)
+}
+
+func ovpnDevName(id int, proto string, k int) string {
+	if k == 0 {
+		return fmt.Sprintf("vl%d%s", id, proto[:1])
+	}
+	return fmt.Sprintf("vl%d%sw%d", id, proto[:1], k)
+}
+
+// ovpnWorkerPort: worker 0 listens on the public port (the nft map sends it a share too); the
+// others on private ports that only the nft redirect uses.
+func ovpnWorkerPort(in *Inbound, proto string, k, n int) int {
+	pub := in.Port
+	if proto == "tcp" {
+		pub = tcpPort(in)
+	}
+	if n <= 1 || k == 0 {
+		return pub
+	}
+	off := 0
+	if proto == "tcp" {
+		off = 10
+	}
+	return 41000 + (in.ID%50)*20 + off + k
+}
+
+// ovpnWorkerPool cuts the transport's pool into equal slices, one per worker.
+func ovpnWorkerPool(in *Inbound, proto string, k, n int) netip.Prefix {
+	pool := ovpnPool(in, proto)
+	if n <= 1 {
+		return pool
+	}
+	sb := workerBits(n)
+	a := pool.Addr().As4()
+	v := uint32(a[0])<<24 | uint32(a[1])<<16 | uint32(a[2])<<8 | uint32(a[3])
+	v += uint32(k) << uint(32-pool.Bits()-sb)
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}), pool.Bits()+sb)
+}
+
 func prefixMask(bits int) string {
 	m := net.CIDRMask(bits, 32)
 	return fmt.Sprintf("%d.%d.%d.%d", m[0], m[1], m[2], m[3])
@@ -93,13 +170,18 @@ func prefixMask(bits int) string {
 // the daemon only talks to the panel over its management socket (management-client-auth),
 // so OpenVPN's single event loop never waits for an exec'd process.
 func ovpnServerConfig(in *Inbound, proto, dir, runDir string) string {
+	return ovpnWorkerConfig(in, proto, 0, ovpnWorkers(in, proto), dir, runDir)
+}
+
+// ovpnWorkerConfig renders worker k of n.
+func ovpnWorkerConfig(in *Inbound, proto string, k, n int, dir, runDir string) string {
 	s := in.Settings
-	port := in.Port
+	port := ovpnWorkerPort(in, proto, k, n)
 	pstr := "udp"
 	if proto == "tcp" {
-		port, pstr = tcpPort(in), "tcp-server"
+		pstr = "tcp-server"
 	}
-	pool := ovpnPool(in, proto)
+	pool := ovpnWorkerPool(in, proto, k, n)
 	dns1 := strSetting(s, "dns1", "8.8.8.8")
 	dns2 := strSetting(s, "dns2", "8.8.4.4")
 	mtu := intSetting(s, "mtu", 1350)
@@ -115,7 +197,7 @@ func ovpnServerConfig(in *Inbound, proto, dir, runDir string) string {
 	}
 	w("port %d", port)
 	w("proto %s", pstr)
-	w("dev vl%d%s", in.ID, proto[:1])
+	w("dev %s", ovpnDevName(in.ID, proto, k))
 	w("dev-type tun")
 	w("topology subnet")
 	w("server %s %s", pool.Addr(), prefixMask(pool.Bits()))
@@ -151,7 +233,7 @@ func ovpnServerConfig(in *Inbound, proto, dir, runDir string) string {
 	}
 	w("cipher %s", ciphers[0])
 	w("auth SHA256")
-	w("management %s/ovpn-%d-%s.sock unix", runDir, in.ID, proto)
+	w("management %s/ovpn-%s.sock unix", runDir, ovpnWorkerKey(in.ID, proto, k))
 	w("management-client-auth")
 	w("keepalive 5 20") // a vanished client is noticed (and its slot freed) after ~20 s
 	w("sndbuf 524288")  // bigger socket buffers keep a fast (1 Gbit) path from dropping bursts

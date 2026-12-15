@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -39,5 +40,50 @@ func TestFastProfile(t *testing.T) {
 	}
 	if _, err := ovpnClientConfig(ovpnTestInbound(map[string]any{"udpEnable": false}), "fast", "h", "u", "p"); err == nil {
 		t.Fatal("UDP disabled: must refuse")
+	}
+}
+
+func TestOvpnWorkers(t *testing.T) {
+	in := ovpnTestInbound(map[string]any{"workers": 4})
+	if ovpnWorkers(in, "udp") != 4 {
+		t.Fatal("workers")
+	}
+	one := ovpnTestInbound(map[string]any{})
+	if ovpnWorkers(one, "udp") != 1 || ovpnServerConfig(one, "udp", "/d", "/r") != ovpnWorkerConfig(one, "udp", 0, 1, "/d", "/r") {
+		t.Fatal("default must stay one worker")
+	}
+	pool := ovpnPool(in, "udp")
+	seen := map[string]bool{}
+	ports := map[int]bool{}
+	for k := 0; k < 4; k++ {
+		sl := ovpnWorkerPool(in, "udp", k, 4)
+		if sl.Bits() != pool.Bits()+2 || !pool.Contains(sl.Addr()) || seen[sl.String()] {
+			t.Fatalf("bad slice %v of %v", sl, pool)
+		}
+		seen[sl.String()] = true
+		ports[ovpnWorkerPort(in, "udp", k, 4)] = true
+		c := ovpnWorkerConfig(in, "udp", k, 4, "/d", "/r")
+		if !strings.Contains(c, "dev "+ovpnDevName(in.ID, "udp", k)+"\n") || !strings.Contains(c, ovpnWorkerKey(in.ID, "udp", k)+".sock") {
+			t.Fatalf("worker %d config:\n%s", k, c)
+		}
+	}
+	if len(ports) != 4 || ovpnWorkerPort(in, "udp", 0, 4) != in.Port {
+		t.Fatal("ports")
+	}
+	for k := 1; k < 4; k++ {
+		if strings.HasPrefix("ovpn-"+ovpnWorkerKey(in.ID, "udp", k)+"-1", "ovpn-"+ovpnWorkerKey(in.ID, "udp", 0)+"-") {
+			t.Fatal("session prefix clash")
+		}
+	}
+	in.Listen = "1.2.3.4"
+	if ovpnWorkers(in, "udp") != 1 {
+		t.Fatal("listen address keeps one worker")
+	}
+	r := nftRuleset([]netip.Prefix{pool}, nftLB{Proto: "udp", Port: 1194, Ports: []int{1194, 41001, 41002}})
+	if !strings.Contains(r, "udp dport 1194 redirect to :jhash ip saddr . udp sport mod 3 seed 0x5eed map { 0 : 1194, 1 : 41001, 2 : 41002 }") {
+		t.Fatal(r)
+	}
+	if strings.Contains(nftRuleset([]netip.Prefix{pool}), "prerouting") {
+		t.Fatal("no lb, no prerouting chain")
 	}
 }

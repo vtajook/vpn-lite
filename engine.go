@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
@@ -111,13 +113,40 @@ func (e *Engine) pools() []netip.Prefix {
 	return out
 }
 
+// lbs lists the public OpenVPN ports that are spread over several worker daemons.
+func (e *Engine) lbs() []nftLB {
+	e.st.mu.RLock()
+	defer e.st.mu.RUnlock()
+	var out []nftLB
+	for _, in := range e.st.st.Inbounds {
+		if !in.Enable || in.Protocol != "openvpn" {
+			continue
+		}
+		for _, t := range transports(in) {
+			n := ovpnWorkers(in, t)
+			if n < 2 {
+				continue
+			}
+			l := nftLB{Proto: t, Port: ovpnWorkerPort(in, t, 0, 1)}
+			for k := 0; k < n; k++ {
+				l.Ports = append(l.Ports, ovpnWorkerPort(in, t, k, n))
+			}
+			out = append(out, l)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool {
+		return out[a].Proto+fmt.Sprint(out[a].Port) < out[b].Proto+fmt.Sprint(out[b].Port)
+	})
+	return out
+}
+
 func (e *Engine) Reconcile() {
 	e.ovpn.Reconcile()
 	secret := e.st.st.RadiusKey
 	e.l2tp.apply(e.l2tpDaemons(e.conf, e.run, secret))
 	e.oc.apply(e.ocservDaemons(e.conf, e.run, secret))
 	e.reconcileIPsec()
-	if err := applyNft(e.pools()); err != nil {
+	if err := applyNft(e.pools(), e.lbs()...); err != nil {
 		Events.Add("error", "nft", "", "%v", err)
 	}
 }

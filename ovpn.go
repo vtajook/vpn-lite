@@ -53,6 +53,7 @@ type ovpnInst struct {
 	id       int
 	proto    string
 	key      string
+	dev      string
 	sock     string
 	pidFile  string
 	confHash string
@@ -109,21 +110,24 @@ func (m *OvpnManager) Reconcile() {
 			continue
 		}
 		for _, proto := range transports(in) {
-			key := fmt.Sprintf("%d-%s", in.ID, proto)
-			live[key] = true
-			conf, files := m.render(in, proto)
-			sum := sha256.Sum256([]byte(conf + fmt.Sprint(files)))
-			h := hex.EncodeToString(sum[:8])
-			if cur := m.inst[key]; cur != nil {
-				if cur.confHash == h {
-					continue
+			n := ovpnWorkers(in, proto)
+			for k := 0; k < n; k++ {
+				key := ovpnWorkerKey(in.ID, proto, k)
+				live[key] = true
+				conf, files := m.render(in, proto, k, n)
+				sum := sha256.Sum256([]byte(conf + fmt.Sprint(files)))
+				h := hex.EncodeToString(sum[:8])
+				if cur := m.inst[key]; cur != nil {
+					if cur.confHash == h {
+						continue
+					}
+					cur.shutdown(true)
+					delete(m.inst, key)
 				}
-				cur.shutdown(true)
-				delete(m.inst, key)
-			}
-			i := m.start(in, proto, key, conf, files, h)
-			if i != nil {
-				m.inst[key] = i
+				i := m.start(in, proto, key, k, conf, files, h)
+				if i != nil {
+					m.inst[key] = i
+				}
 			}
 		}
 	}
@@ -133,9 +137,27 @@ func (m *OvpnManager) Reconcile() {
 			delete(m.inst, key)
 		}
 	}
+	// a daemon left over from a bigger worker count (the panel restarted in between) has no
+	// instance here: stop it by its pid file
+	if pids, _ := filepath.Glob(filepath.Join(m.run, "ovpn-*_w*.pid")); len(pids) > 0 {
+		for _, pf := range pids {
+			key := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(pf), "ovpn-"), ".pid")
+			if live[key] {
+				continue
+			}
+			if b, err := os.ReadFile(pf); err == nil {
+				if p, _ := strconv.Atoi(strings.TrimSpace(string(b))); p > 1 {
+					if cl, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", p)); err == nil && strings.Contains(string(cl), "openvpn") {
+						syscall.Kill(p, syscall.SIGTERM)
+					}
+				}
+			}
+			os.Remove(pf)
+		}
+	}
 }
 
-func (m *OvpnManager) render(in *Inbound, proto string) (string, map[string]string) {
+func (m *OvpnManager) render(in *Inbound, proto string, k, n int) (string, map[string]string) {
 	d := filepath.Join(m.dir, strconv.Itoa(in.ID))
 	files := map[string]string{
 		"ca.crt":     strSetting(in.Settings, "caCert", ""),
@@ -145,21 +167,21 @@ func (m *OvpnManager) render(in *Inbound, proto string) (string, map[string]stri
 	if tc := strSetting(in.Settings, "tlsCrypt", ""); tc != "" {
 		files["tc.key"] = tc
 	}
-	return ovpnServerConfig(in, proto, d, m.run), files
+	return ovpnWorkerConfig(in, proto, k, n, d, m.run), files
 }
 
-func (m *OvpnManager) start(in *Inbound, proto, key, conf string, files map[string]string, hash string) *ovpnInst {
+func (m *OvpnManager) start(in *Inbound, proto, key string, k int, conf string, files map[string]string, hash string) *ovpnInst {
 	d := filepath.Join(m.dir, strconv.Itoa(in.ID))
 	os.MkdirAll(d, 0o700)
 	for name, content := range files {
 		os.WriteFile(filepath.Join(d, name), []byte(strings.TrimSpace(content)+"\n"), 0o600)
 	}
-	confPath := filepath.Join(d, proto+".conf")
+	confPath := filepath.Join(d, key[len(strconv.Itoa(in.ID))+1:]+".conf")
 	os.WriteFile(confPath, []byte(conf), 0o600)
-	i := &ovpnInst{m: m, id: in.ID, proto: proto, key: key, confHash: hash, stop: make(chan struct{}),
-		sock:    filepath.Join(m.run, fmt.Sprintf("ovpn-%d-%s.sock", in.ID, proto)),
-		pidFile: filepath.Join(m.run, fmt.Sprintf("ovpn-%d-%s.pid", in.ID, proto))}
-	go i.supervise(confPath, filepath.Join(m.logDir, fmt.Sprintf("openvpn-%d-%s.log", in.ID, proto)))
+	i := &ovpnInst{m: m, id: in.ID, proto: proto, key: key, dev: ovpnDevName(in.ID, proto, k), confHash: hash, stop: make(chan struct{}),
+		sock:    filepath.Join(m.run, "ovpn-"+key+".sock"),
+		pidFile: filepath.Join(m.run, "ovpn-"+key+".pid")}
+	go i.supervise(confPath, filepath.Join(m.logDir, "openvpn-"+key+".log"))
 	return i
 }
 
@@ -382,7 +404,7 @@ func (i *ovpnInst) dispatch(evt, cid, kid string, env map[string]string) {
 		if s := Sessions.Get(i.sid(cid)); s != nil {
 			Sessions.mu.Lock()
 			s.VIP = env["ifconfig_pool_remote_ip"]
-			s.Dev = fmt.Sprintf("vl%d%s", i.id, i.proto[:1])
+			s.Dev = i.dev
 			Sessions.mu.Unlock()
 			Events.Add("connect", "openvpn-"+i.proto, s.Email, "ip=%s src=%s cipher=%s", s.VIP, s.SrcIP, env["IV_CIPHERS"])
 			Shaper.Apply(s)
@@ -433,7 +455,7 @@ func (i *ovpnInst) adopt(f []string, listed map[string]bool) {
 		src = h
 	}
 	s := &Session{ID: sid, Email: email, User: user, InboundID: i.id, Proto: "openvpn-" + i.proto, SrcIP: src,
-		VIP: f[3], Dev: fmt.Sprintf("vl%d%s", i.id, i.proto[:1]), Start: since * 1000, LastSeen: nowMs(), LastActive: nowMs(), Up: up, Down: down}
+		VIP: f[3], Dev: i.dev, Start: since * 1000, LastSeen: nowMs(), LastActive: nowMs(), Up: up, Down: down}
 	s.Kill = func() { i.send("client-kill %s", cid) }
 	Sessions.Add(s)
 }
