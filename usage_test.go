@@ -223,6 +223,10 @@ func TestSteppedMonthlyThrottle(t *testing.T) {
 	if acc.CycDown != 0 || now-acc.CycStart >= 30*day {
 		t.Fatal("monthly roll")
 	}
+	vol := &Account{Email: "v", CreatedAt: now, CycStart: now, ExpiryTime: now + 30*day, CycDown: 300 * gibBytes, TotalGB: 500 * gibBytes}
+	if _, on := st.throttledLocked(vol); on {
+		t.Fatal("volume accounts must never be limited")
+	}
 	if cl := cleanTiers([]ThrottleTier{{130, 1.5}, {70, 3}, {0, 5}, {100, 0.2}, {100, 2}}); len(cl) != 3 || cl[0].GB != 70 || cl[2].Mbit != 1.5 {
 		t.Fatalf("clean %+v", cl)
 	}

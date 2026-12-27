@@ -46,6 +46,9 @@ func (s *Store) throttledLocked(acc *Account) (kbps int, on bool) {
 	if !g.ThrottleOn || len(g.ThrottleTiers) == 0 {
 		return 0, false
 	}
+	if acc.TotalGB > 0 {
+		return 0, false // volume accounts are never speed-limited, only unlimited ones
+	}
 	now := nowMs()
 	used, mult := acc.cycUsed(now), acc.months(now)
 	rate := 0.0
