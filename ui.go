@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"runtime"
@@ -130,6 +131,7 @@ type accountRow struct {
 	Week       int64  `json:"d7"`
 	Month      int64  `json:"d30"`
 	Throttled  bool   `json:"throttled"`
+	ThrKbps    int    `json:"thrKbps"` // current heavy-user speed (KB/s) when throttled
 	Cycle      int64  `json:"cycle"` // usage the speed limit looks at
 	Allow      int64  `json:"allow"` // usage allowed before the speed limit (base x purchased months)
 	Expiry     int64  `json:"expiry"`
@@ -266,8 +268,12 @@ func (a *API) uiAccounts(w http.ResponseWriter, r *http.Request) {
 			}
 			return down
 		}
-		_, thr := a.st.throttledLocked(acc)
-		rows = append(rows, accountRow{Used: acc.used(), Today: pick(dayT, dayT), Yesterday: pick(dayT-1, dayT-1), Week: pick(dayT-6, dayT), Month: pick(dayT-29, dayT), Throttled: thr, Cycle: acc.cycUsed(now), Allow: int64(a.st.st.Global.ThrottleGB) * acc.months(now) * gibBytes, Email: acc.Email, Username: acc.Username, Password: acc.Password, SubID: acc.SubID,
+		thrK, thr := a.st.throttledLocked(acc)
+		allow := int64(0)
+		if tl := a.st.st.Global.ThrottleTiers; len(tl) > 0 {
+			allow = int64(tl[0].GB * float64(acc.months(now)) * float64(gibBytes))
+		}
+		rows = append(rows, accountRow{Used: acc.used(), Today: pick(dayT, dayT), Yesterday: pick(dayT-1, dayT-1), Week: pick(dayT-6, dayT), Month: pick(dayT-29, dayT), Throttled: thr, ThrKbps: thrK, Cycle: acc.cycUsed(now), Allow: allow, Email: acc.Email, Username: acc.Username, Password: acc.Password, SubID: acc.SubID,
 			Inbounds: append([]int(nil), acc.Inbounds...), Enable: acc.Enable, Total: acc.TotalGB, Up: acc.Up, Down: acc.Down,
 			Expiry: acc.ExpiryTime, Period: acc.Period, RateDown: rates[strings.ToLower(acc.Email)][0], RateUp: rates[strings.ToLower(acc.Email)][1], LimitEff: effLimit(acc, a.st.st.Global.DefaultLimit), LimitIP: acc.LimitIP, SpeedDown: acc.SpeedDown, SpeedUp: acc.SpeedUp, Single: acc.SingleProto, Reset: acc.Reset,
 			Comment: acc.Comment, Online: o, LastOnline: acc.LastOnline, Status: st, Owner: acc.Owner, Customer: acc.Customer, Created: acc.CreatedAt})
@@ -628,11 +634,17 @@ func (a *API) uiSetSettings(w http.ResponseWriter, r *http.Request) {
 	cur.DefaultSingleProto = g.DefaultSingleProto
 	cur.UsageBoth, cur.NoRenewReset, cur.ThrottleOn = g.UsageBoth, g.NoRenewReset, g.ThrottleOn
 	usageBoth.Store(g.UsageBoth)
-	if g.ThrottleGB >= 1 && g.ThrottleGB <= 100000 {
-		cur.ThrottleGB = g.ThrottleGB
+	if tiers := cleanTiers(g.ThrottleTiers); len(tiers) > 0 {
+		cur.ThrottleTiers = tiers
+	} else if g.ThrottleTiers == nil && g.ThrottleGB >= 1 && g.ThrottleGB <= 100000 && g.ThrottleMbit >= 1 && g.ThrottleMbit <= 10000 {
+		cur.ThrottleTiers = []ThrottleTier{{float64(g.ThrottleGB), float64(g.ThrottleMbit)}} // old single-step API
 	}
-	if g.ThrottleMbit >= 1 && g.ThrottleMbit <= 10000 {
-		cur.ThrottleMbit = g.ThrottleMbit
+	if g.ThrottleMode == "plan" || g.ThrottleMode == "monthly" {
+		cur.ThrottleMode = g.ThrottleMode
+	}
+	throttleMonthly.Store(cur.ThrottleMode != "plan")
+	if len(cur.ThrottleTiers) > 0 {
+		cur.ThrottleGB, cur.ThrottleMbit = int(cur.ThrottleTiers[0].GB), int(math.Ceil(cur.ThrottleTiers[0].Mbit))
 	}
 	cur.AllowMultiProto = g.AllowMultiProto
 	routeChanged := cur.IranDirect != g.IranDirect

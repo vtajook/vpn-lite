@@ -1,23 +1,67 @@
 package main
 
 import (
+	"math"
 	"net/http"
+	"sort"
+	"sync/atomic"
 )
 
 const gibBytes = int64(1) << 30
 
-// throttleKBps is the speed (KB/s) a heavy user is cut to, and whether this account is cut right now.
-// The caller holds s.mu.
+// ThrottleTier: after GB of usage the account's speed is Mbit megabit/s.
+type ThrottleTier struct {
+	GB   float64 `json:"gb"`
+	Mbit float64 `json:"mbit"`
+}
+
+var defaultTiers = []ThrottleTier{{70, 3}, {100, 2}, {130, 1.5}}
+
+// throttleMonthly: the heavy-user limit counts per 30 days (true) or per whole purchase (false).
+var throttleMonthly atomic.Bool
+
+// cleanTiers keeps valid steps (GB > 0, at least 0.5 Mbit/s), one per GB value, sorted, at most 6.
+func cleanTiers(in []ThrottleTier) []ThrottleTier {
+	by := map[float64]float64{}
+	for _, t := range in {
+		if t.GB > 0 && t.GB <= 100000 && t.Mbit >= 0.5 && t.Mbit <= 10000 {
+			by[math.Round(t.GB*100)/100] = math.Round(t.Mbit*100) / 100
+		}
+	}
+	out := make([]ThrottleTier, 0, len(by))
+	for g, m := range by {
+		out = append(out, ThrottleTier{g, m})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].GB < out[j].GB })
+	if len(out) > 6 {
+		out = out[:6]
+	}
+	return out
+}
+
+// throttledLocked is the speed (KB/s) a heavy user is cut to, and whether this account is cut right now:
+// the step of the highest threshold the account has passed. The caller holds s.mu.
 func (s *Store) throttledLocked(acc *Account) (kbps int, on bool) {
 	g := &s.st.Global
-	if !g.ThrottleOn || g.ThrottleGB <= 0 || g.ThrottleMbit <= 0 {
+	if !g.ThrottleOn || len(g.ThrottleTiers) == 0 {
 		return 0, false
 	}
 	now := nowMs()
-	if acc.cycUsed(now) < int64(g.ThrottleGB)*acc.months(now)*gibBytes {
+	used, mult := acc.cycUsed(now), acc.months(now)
+	rate := 0.0
+	for _, t := range g.ThrottleTiers {
+		if float64(used) >= t.GB*float64(mult)*float64(gibBytes) {
+			rate = t.Mbit
+		}
+	}
+	if rate <= 0 {
 		return 0, false
 	}
-	return g.ThrottleMbit * 125, true // 1 megabit/s = 125 KB/s
+	k := int(math.Round(rate * 125)) // 1 megabit/s = 125 KB/s
+	if k < 1 {
+		k = 1
+	}
+	return k, true
 }
 
 // effSpeed is the speed limit the shaper installs for an account: its own limit, lowered to the
@@ -40,7 +84,7 @@ func (s *Store) effSpeed(acc *Account) (down, up int) {
 func (s *Store) throttleSweep() {
 	s.mu.Lock()
 	if s.thr == nil {
-		s.thr = map[string]bool{}
+		s.thr = map[string]int{}
 	}
 	var emails []string
 	now := nowMs()
@@ -48,12 +92,15 @@ func (s *Store) throttleSweep() {
 		if acc.CycStart != 0 {
 			acc.rollCycle(now)
 		}
-		_, on := s.throttledLocked(acc)
-		if on == s.thr[k] {
-			continue
+		kb, on := s.throttledLocked(acc)
+		if !on {
+			kb = 0
+		}
+		if kb == s.thr[k] {
+			continue // same step as before
 		}
 		if on {
-			s.thr[k] = true
+			s.thr[k] = kb
 		} else {
 			delete(s.thr, k)
 		}

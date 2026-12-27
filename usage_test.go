@@ -29,7 +29,7 @@ func TestUsageModeAndThrottle(t *testing.T) {
 	st.st.Accounts["l"] = &Account{Email: "l", Enable: true, Down: 10 * gibBytes, CycDown: 10 * gibBytes, SpeedDown: 100}
 	st.st.Accounts["m"] = &Account{Email: "m", Enable: true, Down: 150 * gibBytes, CycDown: 150 * gibBytes, SpeedDown: 50, SpeedUp: 50}
 	g := &st.st.Global
-	g.ThrottleGB, g.ThrottleMbit = 100, 10
+	g.ThrottleTiers = []ThrottleTier{{100, 10}}
 	st.mu.Unlock()
 	st.mu.RLock()
 	if d, u := st.effSpeed(st.st.Accounts["h"]); d != 0 || u != 0 {
@@ -141,7 +141,9 @@ func TestThrottlePerPurchasedMonth(t *testing.T) {
 	now := nowMs()
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.st.Global.ThrottleOn, st.st.Global.ThrottleGB, st.st.Global.ThrottleMbit = true, 100, 10
+	st.st.Global.ThrottleOn, st.st.Global.ThrottleTiers = true, []ThrottleTier{{100, 10}}
+	throttleMonthly.Store(false) // "plan" mode: steps x purchased months
+	defer throttleMonthly.Store(true)
 	limited := func(months int64, usedGB int64) bool {
 		acc := &Account{Email: "x", Enable: true, CreatedAt: now, CycStart: now, ExpiryTime: now + months*30*day, CycDown: usedGB * gibBytes}
 		_, on := st.throttledLocked(acc)
@@ -174,5 +176,54 @@ func TestThrottlePerPurchasedMonth(t *testing.T) {
 	}
 	if m := acc.months(now); m != 1 {
 		t.Fatalf("40 days left after renewal = %d months", m)
+	}
+}
+
+func TestSteppedMonthlyThrottle(t *testing.T) {
+	st := testStore(t)
+	defer usageBoth.Store(false)
+	usageBoth.Store(false)
+	throttleMonthly.Store(true)
+	const day = int64(86400000)
+	now := nowMs()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	g := &st.st.Global
+	if len(g.ThrottleTiers) != 3 || g.ThrottleMode != "monthly" || !g.TiersInit {
+		t.Fatalf("default steps not set: %+v %s", g.ThrottleTiers, g.ThrottleMode)
+	}
+	g.ThrottleOn = true
+	speed := func(usedGB float64, months int64, started int64) int {
+		acc := &Account{Email: "x", Enable: true, CreatedAt: started, CycStart: started, ExpiryTime: now + months*30*day,
+			CycDown: int64(usedGB * float64(gibBytes))}
+		k, on := st.throttledLocked(acc)
+		if !on {
+			return 0
+		}
+		return k
+	}
+	for _, c := range []struct {
+		gb   float64
+		want int
+	}{{50, 0}, {69.9, 0}, {70, 375}, {99, 375}, {100, 250}, {129, 250}, {130, 188}, {500, 188}} {
+		if got := speed(c.gb, 1, now); got != c.want {
+			t.Fatalf("%v GB: %d KB/s, want %d", c.gb, got, c.want)
+		}
+	}
+	// monthly: a 4-month account gets the same steps every month (no x4)
+	if got := speed(200, 4, now); got != 188 {
+		t.Fatalf("4 months, 200 GB this month: %d", got)
+	}
+	// a new month starts from zero
+	acc := &Account{Email: "y", CreatedAt: now - 31*day, CycStart: now - 31*day, ExpiryTime: now + 60*day, CycDown: 200 * gibBytes}
+	if _, on := st.throttledLocked(acc); on {
+		t.Fatal("new month must count from zero")
+	}
+	acc.rollCycle(now)
+	if acc.CycDown != 0 || now-acc.CycStart >= 30*day {
+		t.Fatal("monthly roll")
+	}
+	if cl := cleanTiers([]ThrottleTier{{130, 1.5}, {70, 3}, {0, 5}, {100, 0.2}, {100, 2}}); len(cl) != 3 || cl[0].GB != 70 || cl[2].Mbit != 1.5 {
+		t.Fatalf("clean %+v", cl)
 	}
 }

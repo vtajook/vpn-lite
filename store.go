@@ -127,8 +127,8 @@ const cycleMs = 30 * 86400000
 // before it is slowed down. The count starts at creation and at every renewal (CycStart); an account
 // without an expiry date has no purchase to measure, so it gets the base amount per rolling 30 days.
 func (a *Account) cycUsed(now int64) int64 {
-	if a.ExpiryTime <= 0 && a.CycStart != 0 && now-a.CycStart >= cycleMs {
-		return 0
+	if (a.ExpiryTime <= 0 || throttleMonthly.Load()) && a.CycStart != 0 && now-a.CycStart >= cycleMs {
+		return 0 // a new 30-day month started; rollCycle zeroes the counters
 	}
 	if usageBoth.Load() {
 		return a.CycUp + a.CycDown
@@ -138,7 +138,7 @@ func (a *Account) cycUsed(now int64) int64 {
 
 // months is the number of purchased months the limit is multiplied by (at least 1).
 func (a *Account) months(now int64) int64 {
-	if a.ExpiryTime <= 0 {
+	if a.ExpiryTime <= 0 || throttleMonthly.Load() {
 		return 1
 	}
 	start := a.CycStart
@@ -162,7 +162,7 @@ func (a *Account) rollCycle(now int64) {
 			a.CycStart = now
 		}
 	}
-	if a.ExpiryTime <= 0 && now-a.CycStart >= cycleMs {
+	if (a.ExpiryTime <= 0 || throttleMonthly.Load()) && now-a.CycStart >= cycleMs {
 		a.CycStart += (now - a.CycStart) / cycleMs * cycleMs
 		a.CycUp, a.CycDown = 0, 0
 	}
@@ -215,10 +215,16 @@ type GlobalSettings struct {
 	UsageBoth bool `json:"usageBoth"`
 	// NoRenewReset: do not zero an account's usage when its time is extended.
 	NoRenewReset bool `json:"noRenewReset"`
-	// Heavy-user throttle: once an account has used ThrottleGB, its speed is cut to ThrottleMbit (megabit/s).
-	ThrottleOn   bool `json:"throttleOn"`
-	ThrottleGB   int  `json:"throttleGB"`
-	ThrottleMbit int  `json:"throttleMbit"`
+	// Heavy-user throttle, stepped: the more an account downloads, the lower its speed
+	// (e.g. 70 GB -> 3, 100 GB -> 2, 130 GB -> 1.5 Mbit/s). ThrottleMode "monthly" counts every
+	// 30 days from the start of the account (default); "plan" counts the whole purchase with each
+	// step multiplied by the purchased months. ThrottleGB/ThrottleMbit = the first step (old API).
+	ThrottleOn    bool           `json:"throttleOn"`
+	ThrottleGB    int            `json:"throttleGB"`
+	ThrottleMbit  int            `json:"throttleMbit"`
+	ThrottleTiers []ThrottleTier `json:"throttleTiers"`
+	ThrottleMode  string         `json:"throttleMode"`
+	TiersInit     bool           `json:"tiersInit"` // the stepped limit replaced the single one once
 	TotalInit    bool `json:"totalInit"` // the counter was seeded once; a manual reset must not be undone at restart
 }
 
@@ -232,7 +238,7 @@ type Store struct {
 	dirty, trafficDirty atomic.Bool
 	flushMu             sync.Mutex // one writer of the state file at a time
 	lastFlush           time.Time
-	thr                 map[string]bool // accounts currently held at the heavy-user speed
+	thr                 map[string]int // accounts currently held at a heavy-user speed (KB/s)
 	stop                chan struct{}
 	done                chan struct{}
 }
@@ -282,6 +288,20 @@ func OpenStore(path string) (*Store, error) {
 	if s.st.Global.ThrottleMbit <= 0 {
 		s.st.Global.ThrottleMbit = 10
 	}
+	if !s.st.Global.TiersInit { // once: the single limit becomes the stepped monthly limit
+		s.st.Global.ThrottleTiers = append([]ThrottleTier(nil), defaultTiers...)
+		s.st.Global.ThrottleMode = "monthly"
+		s.st.Global.TiersInit = true
+		s.dirty.Store(true)
+	}
+	s.st.Global.ThrottleTiers = cleanTiers(s.st.Global.ThrottleTiers)
+	if len(s.st.Global.ThrottleTiers) == 0 {
+		s.st.Global.ThrottleTiers = append([]ThrottleTier(nil), defaultTiers...)
+	}
+	if s.st.Global.ThrottleMode != "plan" {
+		s.st.Global.ThrottleMode = "monthly"
+	}
+	throttleMonthly.Store(s.st.Global.ThrottleMode == "monthly")
 	usageBoth.Store(s.st.Global.UsageBoth)
 	if s.st.Secret == "" {
 		s.st.Secret = randHex(32)
