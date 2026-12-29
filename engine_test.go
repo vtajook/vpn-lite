@@ -1007,3 +1007,16 @@ func TestPppdRadiusClientConfig(t *testing.T) {
 		t.Fatal("radcli config for ocserv must be unchanged")
 	}
 }
+
+func TestOvpnGoodbyeFreesSlot(t *testing.T) {
+	resetSessions()
+	i := &ovpnInst{key: "5-udp"}
+	Sessions.Add(&Session{ID: "ovpn-5-udp-7", Email: "v@x", User: "vahidnew", Addr: "172.20.0.2:55113"})
+	Sessions.Add(&Session{ID: "ovpn-5-udp-8", Email: "o@x", User: "other", Addr: "172.20.0.2:40000"})
+	i.logLine("1735500000,,vahidnew/172.20.0.2:55113 Delayed exit in 5 seconds")
+	Sessions.mu.Lock()
+	defer Sessions.mu.Unlock()
+	if !Sessions.byID["ovpn-5-udp-7"].dying || Sessions.byID["ovpn-5-udp-8"].dying {
+		t.Fatal("only the session that said goodbye must stop counting")
+	}
+}

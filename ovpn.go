@@ -311,6 +311,9 @@ func (i *ovpnInst) attach() {
 	i.wmu.Unlock()
 	defer func() { conn.Close() }()
 	i.send("bytecount 2") // also the liveness signal: a live client sends at least a keepalive every 2 s
+	// the daemon's log lines: a client that said goodbye ("Delayed exit in 5 seconds") is
+	// reported only 5 s later; its slot is freed at once so it can reconnect right away
+	i.send("log on")
 	i.send("status 3")
 	i.readLoop(conn)
 }
@@ -361,6 +364,8 @@ func (i *ovpnInst) readLoop(conn net.Conn) {
 			if evt == "ADDRESS" { // no ENV block follows
 				evt = ""
 			}
+		case strings.HasPrefix(line, ">LOG:"):
+			i.logLine(line[len(">LOG:"):])
 		case strings.HasPrefix(line, ">BYTECOUNT_CLI:"):
 			p := strings.Split(line[len(">BYTECOUNT_CLI:"):], ",")
 			if len(p) == 3 {
@@ -416,7 +421,7 @@ func (i *ovpnInst) dispatch(evt, cid, kid string, env map[string]string) {
 			res, _ := i.m.st.checkAccount(i.id, user, verify)
 			ok, reason = res.Reason == "", res.Reason
 		} else {
-			sess := &Session{ID: sid, InboundID: i.id, Proto: "openvpn-" + i.proto, SrcIP: env["untrusted_ip"], User: user, Device: ovpnDeviceID(env)}
+			sess := &Session{ID: sid, InboundID: i.id, Proto: "openvpn-" + i.proto, SrcIP: env["untrusted_ip"], User: user, Device: ovpnDeviceID(env), Addr: env["untrusted_ip"] + ":" + env["untrusted_port"]}
 			sess.Kill = func() { i.send("client-kill %s", cid) }
 			res := i.m.st.AuthorizeFn(i.id, user, verify, sess)
 			ok, reason = res.OK, res.Reason
@@ -463,6 +468,35 @@ func (i *ovpnInst) dispatch(evt, cid, kid string, env map[string]string) {
 	}
 }
 
+// logLine watches the daemon's log for a client that has said goodbye (explicit exit
+// notification): the daemon keeps it 5 s more, but it must not hold a device slot meanwhile,
+// or the same phone reconnecting at once is refused ("device limit reached").
+func (i *ovpnInst) logLine(l string) {
+	// ">LOG:" time,flags,message
+	parts := strings.SplitN(l, ",", 3)
+	if len(parts) < 3 || !strings.Contains(parts[2], "Delayed exit in") {
+		return
+	}
+	f := strings.Fields(parts[2])
+	if len(f) == 0 {
+		return
+	}
+	who := f[0] // "user/ip:port"
+	slash := strings.IndexByte(who, '/')
+	if slash < 0 {
+		return
+	}
+	user, addr := who[:slash], who[slash+1:]
+	prefix := fmt.Sprintf("ovpn-%s-", i.key)
+	Sessions.mu.Lock()
+	for id, s := range Sessions.byID {
+		if strings.HasPrefix(id, prefix) && s.Addr == addr && strings.EqualFold(s.User, user) {
+			s.dying = true
+		}
+	}
+	Sessions.mu.Unlock()
+}
+
 // adopt registers a session found by "status 3" (panel restarted while users stayed up).
 // CLIENT_LIST columns: name, real addr, virtual addr, virtual v6, bytes rx, bytes tx,
 // connected since, since time_t, username, client id, peer id, cipher.
@@ -496,7 +530,7 @@ func (i *ovpnInst) adopt(f []string, listed map[string]bool) {
 	if h, _, err := net.SplitHostPort(src); err == nil {
 		src = h
 	}
-	s := &Session{ID: sid, Email: email, User: user, InboundID: i.id, Proto: "openvpn-" + i.proto, SrcIP: src,
+	s := &Session{ID: sid, Email: email, User: user, InboundID: i.id, Proto: "openvpn-" + i.proto, SrcIP: src, Addr: f[2],
 		VIP: f[3], Dev: i.dev, Start: since * 1000, LastSeen: nowMs(), LastActive: nowMs(), Up: up, Down: down}
 	s.Kill = func() { i.send("client-kill %s", cid) }
 	Sessions.Add(s)

@@ -24,6 +24,7 @@ type Session struct {
 	// login from the same device replaces that device's old session: it is a reconnect, not a
 	// second device (a phone whose download was black-holed still pinged a moment ago).
 	Device string
+	Addr   string // the client's address:port as the daemon sees it (OpenVPN), to match its log lines
 
 	Start      int64  // unix ms
 	Kill       func() // engine-specific disconnect; must not block on the caller's locks
