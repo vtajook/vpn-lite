@@ -90,7 +90,7 @@ func TestOvpnManagementAuth(t *testing.T) {
 	if got := read(); got != "client-auth 0 1" {
 		t.Fatalf("good password: %q", got)
 	}
-	for _, want := range []string{"push-remove ping-restart", `push "ping-restart 10"`, "END"} {
+	for _, want := range []string{"push-remove ping-restart", `push "ping-restart 30"`, "END"} {
 		if got := read(); got != want {
 			t.Fatalf("client config line %q, want %q", got, want)
 		}
@@ -110,7 +110,7 @@ func TestOvpnManagementAuth(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		got = append(got, read())
 	}
-	block := `client-auth 2 1|push-remove ping-restart|push "ping-restart 10"|END`
+	block := `client-auth 2 1|push-remove ping-restart|push "ping-restart 30"|END`
 	if j := strings.Join(got, "|"); j != "client-kill 0|"+block && j != block+"|client-kill 0" {
 		t.Fatalf("eviction: %q", got)
 	}

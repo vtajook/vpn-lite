@@ -408,7 +408,7 @@ func ovpnDeviceID(env map[string]string) string {
 
 // ovpnPerClient is the client-specific config sent with every accepted login (the
 // client-connect format; one option per line).
-const ovpnPerClient = "push-remove ping-restart\npush \"ping-restart 10\"\n"
+const ovpnPerClient = "push-remove ping-restart\npush \"ping-restart 30\"\n"
 
 func (i *ovpnInst) dispatch(evt, cid, kid string, env map[string]string) {
 	switch evt {
@@ -434,7 +434,10 @@ func (i *ovpnInst) dispatch(evt, cid, kid string, env map[string]string) {
 				// while the server (40 s) still held the old connection. Clients now wait 60 s:
 				// short stalls pass unnoticed, and after a long one the server has already
 				// freed the slot when the client comes back.
-				// Now 10 s (pings every 2 s, so 5 lost in a row): Iranian operators black-hole a single UDP flow (its port) while the
+				// 30 s (pings every 2 s): 10 s made every short operator stall a visible
+				// reconnect in the app (and a device-limit refusal in reject mode); a stall now
+				// only pauses traffic, and only a flow that stays dead for 30 s reconnects.
+				// Before that, 10 s (5 pings lost in a row): Iranian operators black-hole a single UDP flow (its port) while the
 				// network itself still works. A client that hears nothing for 25 s reconnects on
 				// a NEW source port (nobind) with its tun kept (persist-tun), so it escapes the
 				// dead flow in a few seconds instead of hanging for a minute. The device cap is
