@@ -244,6 +244,11 @@ func ovpnWorkerConfig(in *Inbound, proto string, k, n int, dir, runDir string) s
 	w("keepalive 2 60")
 	w("sndbuf 524288") // bigger socket buffers keep a fast (1 Gbit) path from dropping bursts
 	w("rcvbuf 524288")
+	// Clients keep the OS default UDP buffers (~200 KB on Android): with ~100 ms to Europe a
+	// 100 Mbit download needs more than that in flight, and the bursts that overflow it look like
+	// loss to the inner TCP. Pushed to every client (OpenVPN 2.x cores honour it).
+	w(`push "sndbuf 524288"`)
+	w(`push "rcvbuf 524288"`)
 	if proto == "tcp" {
 		w("tcp-nodelay")
 	}
