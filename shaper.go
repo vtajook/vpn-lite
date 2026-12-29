@@ -114,10 +114,15 @@ func (s *shaper) Apply(sess *Session) {
 	if acc != nil {
 		down, up = s.st.effSpeed(acc)
 	}
-	if in := s.st.st.Inbounds[sess.InboundID]; in != nil {
-		down = capSpeed(down, intSetting(in.Settings, "capDownMbit", 0))
-		up = capSpeed(up, intSetting(in.Settings, "capUpMbit", 0))
+	cd, cu := s.st.st.Global.CapDown, s.st.st.Global.CapUp
+	if s.st.st.Global.CapOff {
+		cd, cu = 0, 0
 	}
+	if in := s.st.st.Inbounds[sess.InboundID]; in != nil { // a service's own ceiling wins
+		cd = intSetting(in.Settings, "capDownMbit", cd)
+		cu = intSetting(in.Settings, "capUpMbit", cu)
+	}
+	down, up = capSpeed(down, cd), capSpeed(up, cu)
 	s.st.mu.RUnlock()
 	s.submit(func() {
 		if dev == "" {
@@ -150,6 +155,21 @@ func capSpeed(kbs, mbit int) int {
 		return c
 	}
 	return kbs
+}
+
+// RefreshAll re-applies limits for every live session (after the global ceiling changed).
+func (s *shaper) RefreshAll() {
+	Sessions.mu.Lock()
+	var live []*Session
+	for _, x := range Sessions.byID {
+		if !x.dying {
+			live = append(live, x)
+		}
+	}
+	Sessions.mu.Unlock()
+	for _, x := range live {
+		s.Apply(x)
+	}
 }
 
 // RefreshInbound re-applies limits for every live session of an inbound (after its ceiling changed).

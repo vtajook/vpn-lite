@@ -647,6 +647,16 @@ func (a *API) uiSetSettings(w http.ResponseWriter, r *http.Request) {
 		cur.ThrottleGB, cur.ThrottleMbit = int(cur.ThrottleTiers[0].GB), int(math.Ceil(cur.ThrottleTiers[0].Mbit))
 	}
 	cur.AllowMultiProto = g.AllowMultiProto
+	capChanged := cur.CapOff != g.CapOff
+	cur.CapOff = g.CapOff
+	if g.CapDown >= 1 && g.CapDown <= 10000 {
+		capChanged = capChanged || cur.CapDown != g.CapDown
+		cur.CapDown = g.CapDown
+	}
+	if g.CapUp >= 1 && g.CapUp <= 10000 {
+		capChanged = capChanged || cur.CapUp != g.CapUp
+		cur.CapUp = g.CapUp
+	}
 	routeChanged := cur.IranDirect != g.IranDirect
 	cur.IranDirect = g.IranDirect
 	setIranDirect(cur.IranDirect)
@@ -667,6 +677,9 @@ func (a *API) uiSetSettings(w http.ResponseWriter, r *http.Request) {
 	a.st.touch()
 	a.st.mu.Unlock()
 	go a.st.throttleSweep()
+	if capChanged {
+		Shaper.RefreshAll()
+	}
 	if routeChanged {
 		a.d.ReloadInbound(0) // regenerate the OpenVPN/Cisco configs; the daemons restart once
 	}

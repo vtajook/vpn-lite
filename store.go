@@ -225,6 +225,12 @@ type GlobalSettings struct {
 	ThrottleTiers []ThrottleTier `json:"throttleTiers"`
 	ThrottleMode  string         `json:"throttleMode"`
 	TiersInit     bool           `json:"tiersInit"` // the stepped limit replaced the single one once
+	// Speed ceiling of every connection (L2TP, OpenVPN, Cisco), Mbit/s. On by default (CapOff
+	// false): Irancell black-holes a UDP tunnel that runs too fast, 40/20 keeps it alive. A
+	// service's own capDownMbit/capUpMbit setting overrides it; lower account limits still win.
+	CapOff  bool `json:"capOff"`
+	CapDown int  `json:"capDown"`
+	CapUp   int  `json:"capUp"`
 	TotalInit    bool `json:"totalInit"` // the counter was seeded once; a manual reset must not be undone at restart
 }
 
@@ -287,6 +293,12 @@ func OpenStore(path string) (*Store, error) {
 	}
 	if s.st.Global.ThrottleMbit <= 0 {
 		s.st.Global.ThrottleMbit = 10
+	}
+	if s.st.Global.CapDown <= 0 {
+		s.st.Global.CapDown = 40
+	}
+	if s.st.Global.CapUp <= 0 {
+		s.st.Global.CapUp = 20
 	}
 	if !s.st.Global.TiersInit { // once: the single limit becomes the stepped monthly limit
 		s.st.Global.ThrottleTiers = append([]ThrottleTier(nil), defaultTiers...)
