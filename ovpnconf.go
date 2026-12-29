@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-var defaultCiphers = []string{"AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305", "AES-256-CBC", "AES-192-CBC", "AES-128-CBC", "BF-CBC", "DES-EDE3-CBC"}
+// AES-128-GCM first: as safe here and lighter on phones (OpenVPN decrypts on one core), so faster.
+var defaultCiphers = []string{"AES-128-GCM", "AES-256-GCM", "CHACHA20-POLY1305", "AES-256-CBC", "AES-192-CBC", "AES-128-CBC", "BF-CBC", "DES-EDE3-CBC"}
 
 func ciphersOf(m map[string]any) []string {
 	var out []string
