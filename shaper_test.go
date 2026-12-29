@@ -57,3 +57,14 @@ func TestNftRuleset(t *testing.T) {
 		}
 	}
 }
+
+func TestCapSpeed(t *testing.T) {
+	cases := []struct{ kbs, mbit, want int }{
+		{0, 0, 0}, {500, 0, 500}, {0, 40, 5000}, {8000, 40, 5000}, {1000, 40, 1000}, {0, -3, 0},
+	}
+	for _, c := range cases {
+		if got := capSpeed(c.kbs, c.mbit); got != c.want {
+			t.Fatalf("capSpeed(%d,%d)=%d want %d", c.kbs, c.mbit, got, c.want)
+		}
+	}
+}

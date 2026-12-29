@@ -307,6 +307,7 @@ func (a *API) updateInbound(w http.ResponseWriter, r *http.Request) {
 	v := a.st.projectInboundLocked(in, true)
 	a.st.mu.Unlock()
 	a.d.ReloadInbound(id)
+	Shaper.RefreshInbound(id)
 	ok(w, "Inbound updated successfully", v)
 }
 

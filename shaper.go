@@ -114,6 +114,10 @@ func (s *shaper) Apply(sess *Session) {
 	if acc != nil {
 		down, up = s.st.effSpeed(acc)
 	}
+	if in := s.st.st.Inbounds[sess.InboundID]; in != nil {
+		down = capSpeed(down, intSetting(in.Settings, "capDownMbit", 0))
+		up = capSpeed(up, intSetting(in.Settings, "capUpMbit", 0))
+	}
 	s.st.mu.RUnlock()
 	s.submit(func() {
 		if dev == "" {
@@ -131,6 +135,36 @@ func (s *shaper) Apply(sess *Session) {
 			s.applyDedicated(dev, down, up)
 		}
 	})
+}
+
+// capSpeed applies an inbound's per-session ceiling (Mbit/s) to an account limit (KB/s, 0 = none).
+// Mobile operators in Iran (seen on Irancell) silently black-hole a UDP tunnel once the client
+// pushes it too fast; a ceiling under that point keeps the session alive, the inner TCP simply
+// settles at the ceiling. It is per session: every user gets the full ceiling of their own.
+func capSpeed(kbs, mbit int) int {
+	if mbit <= 0 {
+		return kbs
+	}
+	c := mbit * 125 // Mbit/s -> KB/s (rates are applied as KB*8 kbit)
+	if kbs == 0 || kbs > c {
+		return c
+	}
+	return kbs
+}
+
+// RefreshInbound re-applies limits for every live session of an inbound (after its ceiling changed).
+func (s *shaper) RefreshInbound(id int) {
+	Sessions.mu.Lock()
+	var live []*Session
+	for _, x := range Sessions.byID {
+		if !x.dying && x.InboundID == id {
+			live = append(live, x)
+		}
+	}
+	Sessions.mu.Unlock()
+	for _, x := range live {
+		s.Apply(x)
+	}
 }
 
 func (s *shaper) Remove(sess *Session) {
