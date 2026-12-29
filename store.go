@@ -231,6 +231,11 @@ type GlobalSettings struct {
 	CapOff  bool `json:"capOff"`
 	CapDown int  `json:"capDown"`
 	CapUp   int  `json:"capUp"`
+	// CapProtos: the protocol families the ceiling applies to (l2tp, openvpn, openconnect).
+	// Default L2TP only: OpenVPN and Cisco escape a black-holed flow by reconnecting on a
+	// new port on their own, L2TP (the phone's built-in client) cannot.
+	CapProtos     []string `json:"capProtos"`
+	CapProtosInit bool     `json:"capProtosInit"`
 	TotalInit    bool `json:"totalInit"` // the counter was seeded once; a manual reset must not be undone at restart
 }
 
@@ -299,6 +304,10 @@ func OpenStore(path string) (*Store, error) {
 	}
 	if s.st.Global.CapUp <= 0 {
 		s.st.Global.CapUp = 20
+	}
+	if !s.st.Global.CapProtosInit {
+		s.st.Global.CapProtos, s.st.Global.CapProtosInit = []string{"l2tp"}, true
+		s.dirty.Store(true)
 	}
 	if !s.st.Global.TiersInit { // once: the single limit becomes the stepped monthly limit
 		s.st.Global.ThrottleTiers = append([]ThrottleTier(nil), defaultTiers...)

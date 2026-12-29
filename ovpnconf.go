@@ -239,7 +239,9 @@ func ovpnWorkerConfig(in *Inbound, proto string, k, n int, dir, runDir string) s
 	// server waits 120 s before dropping a silent client: mobile networks in Iran and the relay
 	// stall UDP for 20-60 s, and "keepalive 5 20" (40 s on the server) made every such stall a
 	// reconnect. The device-cap slot is still freed after 15 s by the panel, not by this timer.
-	w("keepalive 5 60")
+	// Dec 2026: ping every 2 s so a client can give up on a black-holed flow after 10 s
+	// (pushed ping-restart, see ovpnPerClient) and the panel can judge it dead after 6 s.
+	w("keepalive 2 60")
 	w("sndbuf 524288") // bigger socket buffers keep a fast (1 Gbit) path from dropping bursts
 	w("rcvbuf 524288")
 	if proto == "tcp" {

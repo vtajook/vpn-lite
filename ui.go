@@ -649,6 +649,16 @@ func (a *API) uiSetSettings(w http.ResponseWriter, r *http.Request) {
 	cur.AllowMultiProto = g.AllowMultiProto
 	capChanged := cur.CapOff != g.CapOff
 	cur.CapOff = g.CapOff
+	if g.CapProtos != nil {
+		var ps []string
+		for _, p := range g.CapProtos {
+			if (p == "l2tp" || p == "openvpn" || p == "openconnect") && !hasStr(ps, p) {
+				ps = append(ps, p)
+			}
+		}
+		capChanged = capChanged || strings.Join(ps, ",") != strings.Join(cur.CapProtos, ",")
+		cur.CapProtos = ps
+	}
 	if g.CapDown >= 1 && g.CapDown <= 10000 {
 		capChanged = capChanged || cur.CapDown != g.CapDown
 		cur.CapDown = g.CapDown

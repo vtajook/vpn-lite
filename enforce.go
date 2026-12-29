@@ -39,7 +39,7 @@ type Session struct {
 // counters arrive once a minute.
 func deadAfterMs(proto string) int64 {
 	if protoFamily(proto) == "openvpn" {
-		return 15_000
+		return 6_000 // clients ping every 2 s and reconnect after 10 s of silence (new port)
 	}
 	return 150_000
 }

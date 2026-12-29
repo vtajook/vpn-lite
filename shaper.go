@@ -115,7 +115,7 @@ func (s *shaper) Apply(sess *Session) {
 		down, up = s.st.effSpeed(acc)
 	}
 	cd, cu := s.st.st.Global.CapDown, s.st.st.Global.CapUp
-	if s.st.st.Global.CapOff {
+	if s.st.st.Global.CapOff || !hasStr(s.st.st.Global.CapProtos, protoFamily(sess.Proto)) {
 		cd, cu = 0, 0
 	}
 	if in := s.st.st.Inbounds[sess.InboundID]; in != nil { // a service's own ceiling wins
@@ -163,6 +163,15 @@ func capSpeed(kbs, mbit int) int {
 		return c
 	}
 	return kbs
+}
+
+func hasStr(l []string, v string) bool {
+	for _, x := range l {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 // RefreshAll re-applies limits for every live session (after the global ceiling changed).
