@@ -366,7 +366,7 @@ func (i *ovpnInst) account(sid string, up, down int64) {
 
 // ovpnPerClient is the client-specific config sent with every accepted login (the
 // client-connect format; one option per line).
-const ovpnPerClient = "push-remove ping-restart\npush \"ping-restart 60\"\n"
+const ovpnPerClient = "push-remove ping-restart\npush \"ping-restart 25\"\n"
 
 func (i *ovpnInst) dispatch(evt, cid, kid string, env map[string]string) {
 	switch evt {
@@ -392,6 +392,11 @@ func (i *ovpnInst) dispatch(evt, cid, kid string, env map[string]string) {
 				// while the server (40 s) still held the old connection. Clients now wait 60 s:
 				// short stalls pass unnoticed, and after a long one the server has already
 				// freed the slot when the client comes back.
+				// Now 25 s: Iranian operators black-hole a single UDP flow (its port) while the
+				// network itself still works. A client that hears nothing for 25 s reconnects on
+				// a NEW source port (nobind) with its tun kept (persist-tun), so it escapes the
+				// dead flow in a few seconds instead of hanging for a minute. The device cap is
+				// safe: a session silent for 15 s already counts as dead and is replaced.
 				i.send("client-auth %s %s\n%sEND", cid, kid, ovpnPerClient)
 			} else {
 				i.send("client-auth-nt %s %s", cid, kid)
