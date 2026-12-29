@@ -406,7 +406,10 @@ func ovpnClientConfig(in *Inbound, proto, reqHost, user, pass string) (string, e
 	w("dev tun")
 	transports := []string{proto}
 	if proto == "both" {
-		transports = []string{"udp", "tcp"}
+		// UDP three times before TCP: a client that fails a single UDP attempt (a daemon restart,
+		// a black-holed flow) moved on to TCP and stayed there, and TCP inside TCP is much slower.
+		// Now it only lands on TCP when UDP keeps failing for ~30 s, i.e. UDP is really blocked.
+		transports = []string{"udp", "udp", "udp", "tcp"}
 	}
 	for _, tr := range transports {
 		for _, r := range remotes {
