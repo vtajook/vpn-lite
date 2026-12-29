@@ -80,6 +80,11 @@ func xl2tpdConf(in *Inbound, optFile, ctlFile string) string {
 	w := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
 	w("[global]")
 	w("port = %d", in.Port)
+	// A control message is retransmitted after 1, 2, 4, 8... s. With the default of 5 retries a
+	// tunnel is closed ("Timeout") after ~31 s without an answer, so a UDP stall on the phone's
+	// network (common in Iran under heavy upload) killed the connection. 7 retries wait ~127 s;
+	// a really dead link is still noticed by pppd's LCP echo after 60 s, so the slot frees as before.
+	w("max retries = 7")
 	// Kernel-mode L2TP (l2tp_ppp) is much faster, but behind a relay that shows every customer
 	// with ONE address it breaks: tunnels from the same address and port 1701 cannot be told
 	// apart. It is therefore off unless the admin turns it on for the service ("kernelMode"),

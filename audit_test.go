@@ -217,6 +217,9 @@ func TestDaemonKeptOnRenderFailure(t *testing.T) {
 // pppd options must not be part of xl2tpd's restart fingerprint (pppd reads them per connection).
 func TestPppOptionsDoNotRestartXl2tpd(t *testing.T) {
 	in := &Inbound{ID: 4, Port: 1701, Protocol: "l2tp", Settings: map[string]any{}}
+	if c := xl2tpdConf(in, "/o", ""); !strings.Contains(c, "max retries = 7") {
+		t.Fatalf("xl2tpd must outlast a short UDP stall:\n%s", c)
+	}
 	if c := xl2tpdConf(in, "/o", ""); !strings.Contains(c, "force userspace = yes") {
 		t.Fatalf("xl2tpd must stay in userspace mode by default:\n%s", c)
 	}
