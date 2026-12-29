@@ -122,6 +122,14 @@ func (s *shaper) Apply(sess *Session) {
 		cd = intSetting(in.Settings, "capDownMbit", cd)
 		cu = intSetting(in.Settings, "capUpMbit", cu)
 	}
+	if acc != nil { // an account's own limit replaces the ceiling (higher or lower: the admin chose it)
+		if acc.SpeedDown > 0 {
+			cd = 0
+		}
+		if acc.SpeedUp > 0 {
+			cu = 0
+		}
+	}
 	down, up = capSpeed(down, cd), capSpeed(up, cu)
 	s.st.mu.RUnlock()
 	s.submit(func() {
