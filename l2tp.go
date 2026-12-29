@@ -61,9 +61,13 @@ func pppOptions(in *Inbound, radConf string) string {
 	w("mru %d", mtu)
 	w("nodefaultroute")
 	// a link is declared dead after 60 s without an answer: mobile networks in Iran (and the relay
-	// in front of the server) stall for 10-20 s often enough that a shorter limit drops users
+	// in front of the server) stall for 10-20 s often enough that a shorter limit drops users.
+	// lcp-echo-adaptive: no echo is needed while the client is sending traffic, so a heavy upload
+	// or download (which delays the echo replies behind the phone's queue) is never taken for a
+	// dead link. A really dead link is still noticed after 60 s, so the device slot frees as before.
 	w("lcp-echo-interval 10")
 	w("lcp-echo-failure 6")
+	w("lcp-echo-adaptive")
 	w("connect-delay 5000")
 	w("plugin radius.so")
 	w("radius-config-file %s", radConf)

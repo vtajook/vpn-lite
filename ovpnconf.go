@@ -235,8 +235,12 @@ func ovpnWorkerConfig(in *Inbound, proto string, k, n int, dir, runDir string) s
 	w("auth SHA256")
 	w("management %s/ovpn-%s.sock unix", runDir, ovpnWorkerKey(in.ID, proto, k))
 	w("management-client-auth")
-	w("keepalive 5 20") // a vanished client is noticed (and its slot freed) after ~20 s
-	w("sndbuf 524288")  // bigger socket buffers keep a fast (1 Gbit) path from dropping bursts
+	// ping every 5 s (the panel's 15 s dead-session check in enforce.go relies on it), but the
+	// server waits 120 s before dropping a silent client: mobile networks in Iran and the relay
+	// stall UDP for 20-60 s, and "keepalive 5 20" (40 s on the server) made every such stall a
+	// reconnect. The device-cap slot is still freed after 15 s by the panel, not by this timer.
+	w("keepalive 5 60")
+	w("sndbuf 524288") // bigger socket buffers keep a fast (1 Gbit) path from dropping bursts
 	w("rcvbuf 524288")
 	if proto == "tcp" {
 		w("tcp-nodelay")

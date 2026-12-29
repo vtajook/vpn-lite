@@ -226,7 +226,7 @@ func TestPppOptionsDoNotRestartXl2tpd(t *testing.T) {
 	}
 	delete(in.Settings, "kernelMode")
 	opt := pppOptions(in, "/r")
-	if !strings.Contains(opt, "lcp-echo-interval 10") || !strings.Contains(opt, "lcp-echo-failure 6") {
+	if !strings.Contains(opt, "lcp-echo-interval 10") || !strings.Contains(opt, "lcp-echo-failure 6") || !strings.Contains(opt, "lcp-echo-adaptive") {
 		t.Fatalf("dead-peer detection should allow 60 s:\n%s", opt)
 	}
 }
