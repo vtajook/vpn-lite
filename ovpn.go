@@ -203,6 +203,31 @@ func (i *ovpnInst) pid() int {
 // supervise keeps the daemon alive and the management connection attached.
 func (i *ovpnInst) supervise(confPath, logPath string) {
 	backoff := time.Second
+	// A daemon that survived a panel restart (an update) keeps running with the config it was
+	// started with: restart it once when its recorded config fingerprint differs (or was never
+	// recorded), otherwise config changes shipped by an update never reach a running daemon.
+	hashFile := i.pidFile + ".hash"
+	if p := i.pid(); p > 0 {
+		if old, _ := os.ReadFile(hashFile); strings.TrimSpace(string(old)) != i.confHash {
+			Events.Add("daemon", "openvpn", "", "config changed: restarting %s", i.key)
+			syscall.Kill(p, syscall.SIGTERM)
+			for n := 0; n < 50 && i.pid() != 0; n++ {
+				time.Sleep(100 * time.Millisecond)
+			}
+			if p := i.pid(); p > 0 {
+				syscall.Kill(p, syscall.SIGKILL)
+				time.Sleep(200 * time.Millisecond)
+			}
+			Sessions.mu.Lock()
+			prefix := fmt.Sprintf("ovpn-%s-", i.key)
+			for id := range Sessions.byID {
+				if strings.HasPrefix(id, prefix) {
+					delete(Sessions.byID, id)
+				}
+			}
+			Sessions.mu.Unlock()
+		}
+	}
 	for {
 		select {
 		case <-i.stop:
@@ -224,6 +249,7 @@ func (i *ovpnInst) supervise(confPath, logPath string) {
 				continue
 			}
 			Events.Add("daemon", "openvpn", "", "started %s", i.key)
+			os.WriteFile(hashFile, []byte(i.confHash), 0o600)
 		}
 		backoff = time.Second
 		i.attach()
