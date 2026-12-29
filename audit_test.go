@@ -59,6 +59,16 @@ func TestDeadSessionIsReplaced(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
+	// the same phone reconnecting on a new port while its old session still looks active
+	// (its download was black-holed, its pings still arrived) replaces it
+	resetSessions()
+	Sessions.Add(&Session{ID: "phone", Email: "alice@x", Proto: "openvpn-udp", Device: "IV_HWADDR=aa", Start: nowMs() - 600_000,
+		LastSeen: nowMs(), LastActive: nowMs(), Kill: func() { killed <- "phone" }})
+	if r := st.AuthorizeFn(1, "alice", pass, &Session{ID: "phone2", Proto: "openvpn-udp", Device: "IV_HWADDR=aa"}); !r.OK {
+		t.Fatalf("same-device reconnect refused: %q", r.Reason)
+	}
+	expectKill("phone")
+
 	// one protocol at a time: a dead L2TP link does not block an OpenVPN login
 	resetSessions()
 	add("ppp", "l2tp", 400)

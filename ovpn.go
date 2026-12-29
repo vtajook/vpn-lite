@@ -390,6 +390,17 @@ func (i *ovpnInst) account(sid string, up, down int64) {
 	}
 }
 
+// ovpnDeviceID identifies the client device from the peer info it sends (OpenVPN Connect and
+// OpenVPN for Android send IV_HWADDR, OpenVPN 3 cores also UV_UUID). Empty when unknown.
+func ovpnDeviceID(env map[string]string) string {
+	for _, k := range []string{"UV_UUID", "IV_HWADDR"} {
+		if v := strings.TrimSpace(env[k]); v != "" && v != "00:00:00:00:00:00" {
+			return k + "=" + v
+		}
+	}
+	return ""
+}
+
 // ovpnPerClient is the client-specific config sent with every accepted login (the
 // client-connect format; one option per line).
 const ovpnPerClient = "push-remove ping-restart\npush \"ping-restart 10\"\n"
@@ -405,7 +416,7 @@ func (i *ovpnInst) dispatch(evt, cid, kid string, env map[string]string) {
 			res, _ := i.m.st.checkAccount(i.id, user, verify)
 			ok, reason = res.Reason == "", res.Reason
 		} else {
-			sess := &Session{ID: sid, InboundID: i.id, Proto: "openvpn-" + i.proto, SrcIP: env["untrusted_ip"], User: user}
+			sess := &Session{ID: sid, InboundID: i.id, Proto: "openvpn-" + i.proto, SrcIP: env["untrusted_ip"], User: user, Device: ovpnDeviceID(env)}
 			sess.Kill = func() { i.send("client-kill %s", cid) }
 			res := i.m.st.AuthorizeFn(i.id, user, verify, sess)
 			ok, reason = res.OK, res.Reason

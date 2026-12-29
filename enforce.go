@@ -20,6 +20,10 @@ type Session struct {
 	Dev       string // network device carrying it (resolved lazily)
 
 	User string // VPN login name (the daemons know the session by it, not by the email)
+	// Device: the client's own device id when the protocol tells it (OpenVPN peer info). A new
+	// login from the same device replaces that device's old session: it is a reconnect, not a
+	// second device (a phone whose download was black-holed still pinged a moment ago).
+	Device string
 
 	Start      int64  // unix ms
 	Kill       func() // engine-specific disconnect; must not block on the caller's locks
@@ -245,7 +249,7 @@ func (s *Store) AuthorizeFn(inboundID int, user string, verify func(stored strin
 	var dead []*Session
 	alive := live[:0:0]
 	for _, s := range live {
-		if s.looksDead(now) {
+		if s.looksDead(now) || (sess != nil && sess.Device != "" && s.Device == sess.Device) {
 			dead = append(dead, s)
 		} else {
 			alive = append(alive, s)
