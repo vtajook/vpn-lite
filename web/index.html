@@ -445,7 +445,7 @@ async function pSettings(c){const s=await call("panel/ui/settings");const g=s.gl
   h("div",{class:"card",style:"margin-bottom:12px"},h("h3",{style:"margin-top:0"},"🚦 "+t("capTitle")),
    field(t("capOn"),h("div",{style:"flex:1"},f.co,h("div",{class:"mu"},t("capOnh")))),
    field(t("capsp"),h("div",{style:"display:flex;gap:6px;flex:1"},f.cdn,f.cup)),
-   field(t("capfor"),h("div",{style:"flex:1"},h("label",{style:"margin-inline-end:14px"},f.cpl," L2TP"),h("label",{style:"margin-inline-end:14px"},f.cpo," OpenVPN"),h("label",{},f.cpc," Cisco"),h("div",{class:"mu"},t("capforh")))),
+   field(t("capfor"),h("div",{style:"flex:1"},h("span",{style:"display:flex;flex-wrap:wrap"},h("label",{style:"display:inline-flex;align-items:center;gap:4px;margin-inline-end:14px;unicode-bidi:isolate"},f.cpl,h("bdi",{},"L2TP")),h("label",{style:"display:inline-flex;align-items:center;gap:4px;margin-inline-end:14px;unicode-bidi:isolate"},f.cpo,h("bdi",{},"OpenVPN")),h("label",{style:"display:inline-flex;align-items:center;gap:4px;margin-inline-end:14px;unicode-bidi:isolate"},f.cpc,h("bdi",{},"Cisco"))),h("div",{class:"mu"},t("capforh")))),
    h("button",{class:"btn p",onclick:saveAll},t("save"))),
   h("div",{class:"card",style:"margin-bottom:12px"},h("h3",{style:"margin-top:0"},"📊 "+t("thrTitle")),
    field(t("thrOn"),h("div",{style:"flex:1"},f.to,h("div",{class:"mu"},t("thrOnh")))),field(t("thrMode"),f.tmode),
