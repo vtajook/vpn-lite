@@ -20,11 +20,15 @@ func ciphersOf(m map[string]any) []string {
 			}
 		}
 	}
-	if len(out) == 0 {
+	// a stored copy of the old default list (written by an earlier version or an import) is
+	// not a choice of the admin: it follows the current default
+	if len(out) == 0 || strings.Join(out, ":") == strings.Join(oldDefaultCiphers, ":") {
 		out = defaultCiphers
 	}
 	return out
 }
+
+var oldDefaultCiphers = []string{"AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305", "AES-256-CBC", "AES-192-CBC", "AES-128-CBC", "BF-CBC", "DES-EDE3-CBC"}
 
 // aeadOnly keeps the AEAD ciphers (the only ones OpenVPN's kernel data path, DCO, can use).
 func aeadOnly(c []string) []string {
