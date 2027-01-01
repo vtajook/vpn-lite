@@ -577,10 +577,13 @@ func (m *MtManager) pipe(src io.Reader, dst io.Writer, idleConn net.Conn, from, 
 	}
 }
 
+// mtFrontAddr is where a probe is sent (the real website; replaced in tests).
+var mtFrontAddr = func(domain string) string { return net.JoinHostPort(domain, "443") }
+
 // front forwards a connection that did not prove the secret to the real website, byte for byte,
 // so a probe sees an ordinary HTTPS server. Bounded in time and size.
 func (m *MtManager) front(c net.Conn, br *bufio.Reader, raw []byte, domain string) {
-	up, err := net.DialTimeout("tcp", net.JoinHostPort(domain, "443"), 6*time.Second)
+	up, err := net.DialTimeout("tcp", mtFrontAddr(domain), 6*time.Second)
 	if err != nil {
 		return
 	}

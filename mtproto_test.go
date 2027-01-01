@@ -370,39 +370,69 @@ func TestMtproxyPlainMode(t *testing.T) {
 
 func TestMtproxyWrongSecretAndSNI(t *testing.T) {
 	e := mtSetup(t, false)
-	var bad [16]byte
-	rand.Read(bad[:])
-	// a hello signed with another secret gets no server hello (the service looks like a web server)
-	c, err := net.DialTimeout("tcp", e.addr, 2*time.Second)
+	// a fake "website" that the proxy forwards strangers to; it remembers what it was sent
+	site, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	c.Write(mtTestHello(bad[:], "www.example.com"))
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if n, _ := c.Read(make([]byte, 16)); n > 0 {
-		t.Fatal("a wrong secret must not be answered")
-	}
-	// the right secret with a different SNI is not served either
-	c2, _ := net.DialTimeout("tcp", e.addr, 2*time.Second)
-	defer c2.Close()
-	c2.Write(mtTestHello(e.secret[:], "evil.example.org"))
-	c2.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if n, _ := c2.Read(make([]byte, 16)); n > 0 {
-		t.Fatal("a wrong SNI must not be answered")
-	}
-	// a replayed hello is refused
-	hello := mtTestHello(e.secret[:], "www.example.com")
-	for i := 0; i < 2; i++ {
-		c3, _ := net.DialTimeout("tcp", e.addr, 2*time.Second)
-		c3.Write(hello)
-		c3.SetReadDeadline(time.Now().Add(3 * time.Second))
-		n, _ := c3.Read(make([]byte, 16))
-		c3.Close()
-		if (i == 0) != (n > 0) {
-			t.Fatalf("attempt %d: answered=%v", i, n > 0)
+	defer site.Close()
+	got := make(chan []byte, 8)
+	go func() {
+		for {
+			c, err := site.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				c.SetReadDeadline(time.Now().Add(3 * time.Second))
+				n, _ := c.Read(buf)
+				got <- append([]byte(nil), buf[:n]...)
+				c.Write([]byte("SITE"))
+			}()
 		}
+	}()
+	old := mtFrontAddr
+	mtFrontAddr = func(string) string { return site.Addr().String() }
+	defer func() { mtFrontAddr = old }()
+
+	probe := func(hello []byte) []byte {
+		c, err := net.DialTimeout("tcp", e.addr, 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.Write(hello)
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		b := make([]byte, 16)
+		n, _ := c.Read(b)
+		return b[:n]
 	}
+	isSite := func(b []byte) bool { return string(b) == "SITE" }
+
+	var bad [16]byte
+	rand.Read(bad[:])
+	h1 := mtTestHello(bad[:], "www.example.com")
+	if r := probe(h1); !isSite(r) {
+		t.Fatalf("a wrong secret must get the real website's answer, got %q", r)
+	}
+	if b := <-got; !bytes.Equal(b, h1) {
+		t.Fatal("the website must receive the probe's bytes untouched")
+	}
+	if r := probe(mtTestHello(e.secret[:], "evil.example.org")); !isSite(r) {
+		t.Fatalf("a wrong SNI must be treated as a stranger, got %q", r)
+	}
+	<-got
+	// the right hello is answered once; the same hello again is a replay and goes to the website
+	hello := mtTestHello(e.secret[:], "www.example.com")
+	if r := probe(hello); len(r) == 0 || isSite(r) || r[0] != 0x16 {
+		t.Fatalf("the genuine hello must get the proxy's server hello, got %q", r)
+	}
+	if r := probe(hello); !isSite(r) {
+		t.Fatalf("a replayed hello must be treated as a stranger, got %q", r)
+	}
+	<-got
 }
 
 func TestMtproxyRules(t *testing.T) {
