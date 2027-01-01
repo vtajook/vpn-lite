@@ -19,6 +19,7 @@ type Engine struct {
 	rad     *RadiusServer
 	l2tp    *daemonSet
 	oc      *daemonSet
+	mt      *MtManager
 	conf    string
 	run     string
 	trigger chan struct{}
@@ -40,6 +41,7 @@ func NewEngine(st *Store, confDir, runDir, logDir string) *Engine {
 			killOcserv(runDir, s)
 		}
 	}
+	e.mt = NewMtManager(st, e.stop)
 	Shaper.st = st
 	return e
 }
@@ -51,6 +53,7 @@ func (e *Engine) Start() error {
 	go e.reconcileLoop()
 	go e.st.EnforceLoop(e.stop)
 	go e.housekeeping()
+	go e.mt.Run()
 	e.ReloadInbound(0)
 	return nil
 }
@@ -142,6 +145,7 @@ func (e *Engine) lbs() []nftLB {
 
 func (e *Engine) Reconcile() {
 	e.ovpn.Reconcile()
+	e.mt.Reconcile()
 	secret := e.st.st.RadiusKey
 	e.l2tp.apply(e.l2tpDaemons(e.conf, e.run, secret))
 	e.oc.apply(e.ocservDaemons(e.conf, e.run, secret))

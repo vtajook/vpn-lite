@@ -97,28 +97,20 @@ func minorOf(vip string) int {
 	return m
 }
 
-// Apply installs the limits of the session's account (or clears them when both are 0).
-func (s *shaper) Apply(sess *Session) {
-	if s.st == nil || sess == nil {
-		return
-	}
-	Sessions.mu.Lock()
-	vip, dev := sess.VIP, sess.Dev
-	Sessions.mu.Unlock()
-	if vip == "" {
-		return
-	}
-	s.st.mu.RLock()
-	acc := s.st.st.Accounts[ekey(sess.Email)]
-	var down, up int
+// sessionLimits is the speed (KB/s, 0 = unlimited) a session is held to: its account's own limit,
+// lowered by the heavy-user step limit, under the service's and the panel's ceiling.
+func (st *Store) sessionLimits(sess *Session) (down, up int) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	acc := st.st.Accounts[ekey(sess.Email)]
 	if acc != nil {
-		down, up = s.st.effSpeed(acc)
+		down, up = st.effSpeed(acc)
 	}
-	cd, cu := s.st.st.Global.CapDown, s.st.st.Global.CapUp
-	if s.st.st.Global.CapOff || !hasStr(s.st.st.Global.CapProtos, protoFamily(sess.Proto)) {
+	cd, cu := st.st.Global.CapDown, st.st.Global.CapUp
+	if st.st.Global.CapOff || !hasStr(st.st.Global.CapProtos, protoFamily(sess.Proto)) {
 		cd, cu = 0, 0
 	}
-	if in := s.st.st.Inbounds[sess.InboundID]; in != nil { // a service's own ceiling wins
+	if in := st.st.Inbounds[sess.InboundID]; in != nil { // a service's own ceiling wins
 		cd = intSetting(in.Settings, "capDownMbit", cd)
 		cu = intSetting(in.Settings, "capUpMbit", cu)
 	}
@@ -130,8 +122,21 @@ func (s *shaper) Apply(sess *Session) {
 			cu = 0
 		}
 	}
-	down, up = capSpeed(down, cd), capSpeed(up, cu)
-	s.st.mu.RUnlock()
+	return capSpeed(down, cd), capSpeed(up, cu)
+}
+
+// Apply installs the limits of the session's account (or clears them when both are 0).
+func (s *shaper) Apply(sess *Session) {
+	if s.st == nil || sess == nil {
+		return
+	}
+	Sessions.mu.Lock()
+	vip, dev := sess.VIP, sess.Dev
+	Sessions.mu.Unlock()
+	if vip == "" {
+		return
+	}
+	down, up := s.st.sessionLimits(sess)
 	s.submit(func() {
 		if dev == "" {
 			dev = s.route(vip)

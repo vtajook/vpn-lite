@@ -204,7 +204,7 @@ func (a *API) clientTraffic(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- inbounds
 
-var protoOK = map[string]bool{"openvpn": true, "l2tp": true, "openconnect": true}
+var protoOK = map[string]bool{"openvpn": true, "l2tp": true, "openconnect": true, "mtproto": true}
 
 func (a *API) fillInbound(r *http.Request, in *Inbound, isNew bool) string {
 	f := r.Form
@@ -412,6 +412,7 @@ func (a *API) addClient(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	ids = a.st.autoJoinLocked(ids)
 	if a.st.st.Accounts[ekey(email)] != nil {
 		a.st.mu.Unlock()
 		fail(w, "Duplicate email: "+email)
@@ -449,6 +450,28 @@ func (a *API) addClient(w http.ResponseWriter, r *http.Request) {
 		a.d.ReloadInbound(id)
 	}
 	ok(w, "Client added successfully", nil)
+}
+
+// autoJoinLocked adds every enabled Telegram-proxy inbound (unless its "mtAuto" is off) to an
+// account's inbound list, so accounts made or edited by the bot, the panel or a reseller get the
+// proxy without anyone having to know its inbound id.
+func (s *Store) autoJoinLocked(ids []int) []int {
+	out := append([]int(nil), ids...)
+	for _, id := range out {
+		if in := s.st.Inbounds[id]; in != nil && in.Protocol == "mtproto" {
+			return out // an account is on one proxy service at most: keep the one it has
+		}
+	}
+	best := 0
+	for id, in := range s.st.Inbounds {
+		if in.Protocol == "mtproto" && in.Enable && boolSetting(in.Settings, "mtAuto", true) && (best == 0 || id < best) {
+			best = id
+		}
+	}
+	if best > 0 {
+		out = append(out, best)
+	}
+	return out
 }
 
 // checkSameProtoLocked: one account may be on at most one inbound per protocol,
@@ -517,6 +540,7 @@ func (a *API) updateClient(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		newIDs = a.st.autoJoinLocked(newIDs)
 		if msg := a.st.checkSameProtoLocked(newIDs); msg != "" {
 			a.st.mu.Unlock()
 			fail(w, msg)
@@ -722,6 +746,8 @@ func portsOf(in *Inbound) []string {
 		return out
 	case "openconnect":
 		return []string{"tcp/" + p, "udp/" + p}
+	case "mtproto":
+		return []string{"tcp/" + p}
 	case "l2tp":
 		out := []string{"udp/" + p}
 		if p == "1701" && boolSetting(in.Settings, "ipsecEnable", true) {

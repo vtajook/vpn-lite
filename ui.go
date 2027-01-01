@@ -113,6 +113,7 @@ func (a *API) uiRoutes(mux *http.ServeMux) {
 	u("POST", "/import", a.uiImport)
 	u("POST", "/applyLimits", a.uiApplyLimits)
 	u("POST", "/resetUsage", a.uiResetUsage)
+	u("POST", "/inboundAttach/{id}", a.uiInboundAttach)
 }
 
 type accountRow struct {
@@ -585,7 +586,7 @@ func (a *API) uiBulkCreate(w http.ResponseWriter, r *http.Request) {
 		pw := randPass(req.PassLen)
 		a.st.st.Accounts[ekey(name)] = &Account{Email: name, Username: name, Password: pw, SubID: newSubID(), Enable: true,
 			TotalGB: int64(req.GB * 1073741824), ExpiryTime: exp, LimitIP: req.LimitIP, SpeedDown: req.SpeedDown,
-			SpeedUp: req.SpeedUp, SingleProto: req.Single, Inbounds: append([]int(nil), req.Inbounds...), CreatedAt: nowMs()}
+			SpeedUp: req.SpeedUp, SingleProto: req.Single, Inbounds: a.st.autoJoinLocked(req.Inbounds), CreatedAt: nowMs()}
 		a.st.st.Accounts[ekey(name)].initPeriod(nowMs())
 		out = append(out, made{name, pw})
 	}
@@ -652,7 +653,7 @@ func (a *API) uiSetSettings(w http.ResponseWriter, r *http.Request) {
 	if g.CapProtos != nil {
 		var ps []string
 		for _, p := range g.CapProtos {
-			if (p == "l2tp" || p == "openvpn" || p == "openconnect") && !hasStr(ps, p) {
+			if (p == "l2tp" || p == "openvpn" || p == "openconnect" || p == "mtproto") && !hasStr(ps, p) {
 				ps = append(ps, p)
 			}
 		}
@@ -1141,4 +1142,59 @@ func effLimit(acc *Account, def int) int {
 func (a *API) uiApplyLimits(w http.ResponseWriter, r *http.Request) {
 	acc, ses := a.st.ApplyLimits()
 	ok(w, "", map[string]int{"accounts": acc, "sessions": ses})
+}
+
+// uiInboundAttach puts every account on an inbound (mode add) or takes every account off it
+// (mode remove): how existing customers get the Telegram proxy without editing them one by one.
+func (a *API) uiInboundAttach(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	mode := r.Form.Get("mode")
+	if mode != "add" && mode != "remove" {
+		fail(w, "bad mode")
+		return
+	}
+	a.st.mu.Lock()
+	in := a.st.st.Inbounds[id]
+	if in == nil {
+		a.st.mu.Unlock()
+		fail(w, "Inbound not found")
+		return
+	}
+	n := 0
+	var kick []string
+	for _, acc := range a.st.st.Accounts {
+		has := hasInt(acc.Inbounds, id)
+		switch {
+		case mode == "add" && !has:
+			ids := append(append([]int(nil), acc.Inbounds...), id)
+			if a.st.checkSameProtoLocked(ids) != "" { // already on another inbound of this protocol
+				continue
+			}
+			acc.Inbounds = ids
+			n++
+		case mode == "remove" && has:
+			var keep []int
+			for _, x := range acc.Inbounds {
+				if x != id {
+					keep = append(keep, x)
+				}
+			}
+			acc.Inbounds = keep
+			kick = append(kick, acc.Email)
+			n++
+		}
+	}
+	a.st.touch()
+	a.st.mu.Unlock()
+	for _, e := range kick { // their connections on this service end at once
+		for _, s := range Sessions.Snapshot() {
+			if s.InboundID == id && strings.EqualFold(s.Email, e) {
+				if sess := Sessions.Get(s.ID); sess != nil && sess.Kill != nil {
+					go sess.Kill()
+				}
+			}
+		}
+	}
+	a.d.ReloadInbound(id)
+	ok(w, "done", n)
 }

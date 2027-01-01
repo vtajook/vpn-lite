@@ -29,6 +29,11 @@ type subSvc struct {
 	Fast     string `json:"ovpnFast,omitempty"`
 	TCP      string `json:"ovpnTcp,omitempty"`
 	Both     string `json:"ovpnBoth,omitempty"`
+	// Telegram proxy: the links that add it to the app, and the secret for manual entry
+	TG     template.URL `json:"tg,omitempty"`
+	Web    string       `json:"tgWeb,omitempty"`
+	Secret string       `json:"secret,omitempty"`
+	Plain  string       `json:"secretPlain,omitempty"`
 }
 
 type subView struct {
@@ -139,6 +144,13 @@ func (a *API) subLookup(subID, reqHost string) (v subView, acc *Account, ok bool
 		}
 		s := subSvc{ID: id, Protocol: in.Protocol, Remark: in.Remark, Server: subHost(in, reqHost), Port: in.Port}
 		switch in.Protocol {
+		case "mtproto":
+			sec := mtSecret(mtMasterOf(a.st.st.Secret), id, acc.Username, acc.Password)
+			tg, web, hexs := mtLinks(s.Server, in, sec)
+			s.TG, s.Web, s.Secret = template.URL(tg), web, hexs
+			if boolSetting(in.Settings, "mtPlain", false) {
+				s.Plain = mtPlainHex(sec)
+			}
 		case "l2tp":
 			s.PSK = l2tpPSK(in)
 		case "openvpn":
@@ -247,6 +259,8 @@ var subTpl = template.Must(template.New("sub").Funcs(template.FuncMap{
 			return "L2TP/IPsec"
 		case "openconnect":
 			return "Cisco AnyConnect (OpenConnect)"
+		case "mtproto":
+			return "پروکسی تلگرام"
 		}
 		return p
 	},
@@ -295,6 +309,9 @@ button,.b{font:inherit;font-size:13px;border:1px solid var(--bd);background:var(
 {{range .Services}}<div class="c"><h2>{{proto .Protocol}}{{if .Remark}} <span class="k">· {{.Remark}}</span>{{end}}</h2>
 <div class="r"><span class="k">آدرس سرور</span><span class="v">{{.Server}}</span><button data-c="{{.Server}}">کپی</button></div>
 {{if .Port}}<div class="r"><span class="k">پورت</span><span class="v">{{.Port}}</span></div>{{end}}
+{{if .Secret}}<div class="r"><span class="k">سکرت (Secret)</span><span class="v">{{.Secret}}</span><button data-c="{{.Secret}}">کپی</button></div>{{end}}
+{{if .Plain}}<div class="r"><span class="k">سکرت ساده (dd)</span><span class="v">{{.Plain}}</span><button data-c="{{.Plain}}">کپی</button></div>{{end}}
+{{if .TG}}<div class="dl"><a class="b p" href="{{.TG}}">افزودن خودکار به تلگرام</a><a class="b" href="{{.Web}}">لینک t.me</a></div>{{end}}
 {{if .PSK}}<div class="r"><span class="k">کلید IPsec (PSK)</span><span class="v">{{.PSK}}</span><button data-c="{{.PSK}}">کپی</button></div>{{end}}
 {{if .Ovpn}}<div class="dl"><a class="b p" href="{{.Both}}">دانلود فایل ovpn (UDP و TCP)</a><a class="b" href="{{.UDP}}">فقط UDP</a><a class="b" href="{{.TCP}}">فقط TCP</a><a class="b" href="{{.Fast}}">سریع (UDP، مخصوص مودم و روتر)</a></div>{{end}}
 </div>{{end}}
